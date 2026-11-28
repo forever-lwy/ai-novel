@@ -121,14 +121,17 @@ const modelServer = createServer(async (req, res) => {
     const taskMessages = archivedMessages?.length ? archivedMessages : body.messages || [];
     const system = taskMessages.filter(message => message.role === 'system').map(message => message.content).join('\n');
     const prompt = taskMessages.filter(message => message.role === 'user').map(message => message.content).join('\n');
-    if (system.includes('# 写作原文召回')) {
-      const candidates = JSON.parse(prompt.split('# 可额外召回的原文章节目录\n')[1]);
+    if (system.includes('# 召回结果\n')) {
+      const candidates = JSON.parse(prompt.split('# 可额外召回的原文章节目录\n')[1].split('\n')[0]);
       const limit = Number(system.match(/最多 (\d+) 章/)?.[1] || 0);
       const selected = candidates.filter(chapter => chapter.title.includes('遥远')).slice(0, limit);
       const text = JSON.stringify({ chapterKeys: selected.map(chapter => chapter.key) });
       modelRequests++; modelRequestsByModel[body.model] = (modelRequestsByModel[body.model] || 0) + 1;
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } })); return;
+      const sink = body.tools?.[0]?.function;
+      const args = sink?.name === 'emit_writing_response' ? { prose: text, toolCalls: [] } : sink && { [sink.parameters.required[0]]: text };
+      const message = sink ? { tool_calls: [{ id: 'recall-result', type: 'function', function: { name: sink.name, arguments: JSON.stringify(args) } }] } : { content: text };
+      res.end(JSON.stringify({ choices: [{ message, finish_reason: sink ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } })); return;
     }
     if (/^e2e-image-prompts?/.test(body.model || '') || /生图提示词优化|IMAGE_PROMPT_OPTIMIZATION/.test(system)) {
       promptOptimizationRequests++; lastPromptOptimizationRequest = { model: body.model, system, prompt };

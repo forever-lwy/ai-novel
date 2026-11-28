@@ -4,9 +4,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../server/app.js';
-import { defaultPromptTemplates, EXTRACT_SYSTEM } from '../shared/prompt-templates.js';
+import { compileTaskPrompt, defaultPromptTemplates, EXTRACT_SYSTEM } from '../shared/prompt-templates.js';
 import { normalizeExtraction, splitExtractionBlocks } from '../server/extraction.js';
-import { structuredRequest } from '../server/providers.js';
+import { buildRequestSnapshot, structuredRequest } from '../server/providers.js';
 import { STRUCTURED_OUTPUT_INSTRUCTION, TOOL_RESULT_REVIEW_INSTRUCTION, type PromptPreviewInput, type PromptPreviewResult } from '../shared/prompt-runtime.js';
 import type { PromptTask, ProviderProtocol } from '../shared/types.js';
 import { V08_PRESET_ID } from './fixtures/legacy-presets/v08-prompts.js';
@@ -27,6 +27,29 @@ const variables = { context: '示例故事资料', mode: 'original', instruction
 const input = (task: PromptTask, protocol: ProviderProtocol): PromptPreviewInput => ({ task, protocol, templates: withDramatronPresets(), variables, runtime: {} });
 
 describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'claude'])('%s final prompt preview', protocol => {
+  it('previews recall with the selected framework and the same wire messages and result tool as a structured request', async () => {
+    const templates = defaultPromptTemplates();
+    const framework = templates.general!.presets[1]; templates.general!.selected = framework.id;
+    framework.blocks.unshift({ id: 'recall-only', name: '选章', role: 'system', enabled: true, tasks: ['recall'], content: '预览选章规则 {{projectTitle}}' });
+    framework.responseCarrier = { name: 'deliver_keys', field: 'selection', archive: false };
+    const values = { ...variables, projectTitle: '灯塔', contextText: '上下文 {{projectTitle}}', sourceText: '整章改写目标', maxChapters: '2', recallCandidates: '[{"key":"far","title":"旧约","summary":"上次见面"}]' };
+    const runtime = { rpg: { character: { kind: 'original' as const, name: '信使', description: '守约' }, entryInstruction: '来到码头' }, chapterAnswer: '玩家选择渡河' };
+    const preview = await ctx.app.inject({ method: 'POST', url: '/api/settings/prompt-preview', cookies, payload: { task: 'recall', templates, variables: values, runtime, protocol } });
+    expect(preview.statusCode).toBe(200);
+    const result = preview.json<PromptPreviewResult>();
+    const req = structuredRequest(compileTaskPrompt(templates, 'recall', values, runtime));
+    const liveWire = buildRequestSnapshot({ id: 'preview', name: '提示词预览', protocol, baseUrl: 'https://preview.invalid', model: 'preview-model', maxOutputTokens: 4096, contextTokens: 2000000 }, req);
+    expect(JSON.parse(result.body)).toEqual(JSON.parse(liveWire.body));
+    const messages = result.messages.map(message => message.content).join('\n');
+    for (const part of ['预览选章规则 灯塔', 'chapterKeys', '最多 2 章', values.instruction, values.contextText, values.sourceText, '信使', '玩家选择渡河']) expect(messages).toContain(part);
+    expect(messages.split(values.recallCandidates)).toHaveLength(2);
+    expect(messages).not.toContain('# 正文阶段');
+    expect(result.tools.map(tool => tool.name)).toEqual(['deliver_keys']);
+    templates.presets.recall[0].useGeneral = false;
+    const standalone = ctx.engine.previewPrompt({ task: 'recall', templates, variables: values, protocol, runtime });
+    expect(standalone.tools).toEqual([]); expect(standalone.body).not.toContain('预览选章规则'); expect(standalone.body).toContain('chapterKeys');
+  });
+
   it('uses the new neutral framework and keeps complete materials in messages instead of tool descriptions', async () => {
     const templates = defaultPromptTemplates();
     const response = await ctx.app.inject({ method: 'POST', url: '/api/settings/prompt-preview', cookies, payload: { ...input('writing', protocol), templates } });

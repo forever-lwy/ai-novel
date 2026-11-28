@@ -12,7 +12,7 @@ import { normalizeChapterWords, chapterBudgetReached } from '../shared/rpg-chapt
 import { HttpError, OutputValidationError, Store, rpgSetupSchema, rpgChoiceSchema } from './store.js';
 import { extractionContext, normalizeExtraction, splitExtractionBlocks as splitBlocks } from './extraction.js';
 import { buildWritingContext } from './writing-context.js';
-import { parseRecallSelection, recallCandidates, writingRecallRequest, writingRecallSchema, writingReferences, type RewriteSource, type WritingRecall } from './writing-recall.js';
+import { parseRecallSelection, recallCandidates, recallCatalog, writingRecallSchema, writingReferences, type RewriteSource, type WritingRecall } from './writing-recall.js';
 import { chapterNamingRequest, parseGeneratedChapterTitle } from './chapter-naming.js';
 import type { ImageService } from './images.js';
 import type { ExtensionService } from './extensions.js';
@@ -511,7 +511,13 @@ export class StoryEngine {
       if (maxChapters > 0 && candidates.length) {
         job.message = '正在召回写作需要的原文章节'; job.payload.pendingStage = 'recall'; this.save(job);
         const provider = this.provider('recall', job.projectId);
-        const request = this.budget(job, provider, { ...writingRecallRequest({ instruction: String(job.payload.instruction ?? ''), mode: String(job.payload.mode), maxWords: Number(job.payload.maxWords) || 2000, context: context.variables.contextText, source, candidates, maxChapters, rpg: this.store.state(job.branchId).rpg, chapterAnswer: job.payload.rpgChapterAnswer }), signal });
+        const state = this.store.state(job.branchId);
+        const prompt = this.taskPrompt(job.projectId, 'recall', {
+          ...this.promptVariables(job, state), mode: String(job.payload.mode), maxWords: String(Number(job.payload.maxWords) || 2000),
+          contextText: context.variables.contextText, sourceText: writingReferences(source, []),
+          recallCandidates: recallCatalog(candidates), maxChapters: String(maxChapters),
+        }, { rpg: state.rpg, chapterAnswer: job.payload.rpgChapterAnswer ? JSON.stringify(job.payload.rpgChapterAnswer) : undefined });
+        const request = this.budget(job, provider, { ...prompt, signal });
         const captured = await this.requestCaptured(jobId, 'recall', request, req => this.models.generateStructured(provider, req, value => parseRecallSelection(value, candidates, maxChapters)), result => JSON.stringify(result.value));
         chapterKeys = captured.result.value.chapterKeys; recallOutput = captured.output;
       }

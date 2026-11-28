@@ -1,4 +1,5 @@
 import type { PromptTask } from './types.js';
+import { defaultTaskSettings } from './task-settings.js';
 import { EXTRACTION_INDEX_PREFIXES, formatContinuationAnchor, formatExtractionIndex, formatPromptMaterial, formatRecentChapters, formatWritingMaterials } from './prompt-materials.js';
 
 const parseMaterial = (value: unknown): unknown => {
@@ -43,7 +44,8 @@ export function prepareReadablePromptVariables(task: PromptTask, variables: Reco
     fill('recentChaptersText', () => recent === undefined ? '尚未提供已保存章节。' : formatRecentChapters(recent));
     fill('continuationAnchorText', () => formatContinuationAnchor(anchor));
     fill('contextText', () => `# 故事资料\n${result.storyMaterialsText}\n\n# 最近章节原文\n${result.recentChaptersText}\n\n# 续写起点\n${result.continuationAnchorText}`);
-  } else if (task === 'extraction') fill('extractionIndexText', () => extractionIndexText(variables.context));
+  } else if (task === 'recall') fill('maxChapters', () => String(defaultTaskSettings().recall.maxChapters));
+  else if (task === 'extraction') fill('extractionIndexText', () => extractionIndexText(variables.context));
   else if (task === 'image') fill('imageInputText', () => formatSerializedPromptMaterial(variables.imageInput));
   return result;
 }

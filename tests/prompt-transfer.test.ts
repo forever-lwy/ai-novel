@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { defaultPromptTemplates, normalizePromptTemplates, promptPresetList, promptScopes, promptTasks, validatePromptTemplates } from '../shared/prompt-templates.js';
+import { editionTasks } from '../shared/task-prompts-v3.js';
 import { exportPromptPreset, exportPromptTemplates, preparePromptImport, PROMPT_TRANSFER_BYTE_LIMIT } from '../shared/prompt-transfer.js';
 import { NEUTRAL_PRESET_ID } from '../shared/neutral-preset.js';
 import { isRetiredDefault } from '../shared/retired-preset-fingerprints.js';
@@ -15,7 +16,7 @@ function previousCatalog() {
   const settings = withLegacyPresets(); settings.general!.presets.splice(3, 0, ...tavernGeneralPresets().slice(0, 4));
   settings.general!.presets = settings.general!.presets.filter(preset => ![NEUTRAL_V2_PRESET_ID, NEUTRAL_V3_PRESET_ID].includes(preset.id));
   settings.general!.catalogVersion = 7;
-  for (const task of promptTasks) settings.presets[task] = settings.presets[task].filter(preset => !/-v[45]$/.test(preset.id));
+  for (const task of editionTasks) settings.presets[task] = settings.presets[task].filter(preset => !/-v[45]$/.test(preset.id));
   settings.taskCatalogVersions = { writing: 2, extraction: 2, compression: 2, image: 2 };
   delete settings.catalogCleanupVersion; return settings;
 }
@@ -26,7 +27,7 @@ describe('small built-in catalog and safe retirement', () => {
     settings.presets.writing[0].blocks[0].content += '\n作者自己的规则'; const before = structuredClone(settings);
     const cleaned = normalizePromptTemplates(settings); expect(settings).toEqual(before);
     expect(cleaned.general!.presets.map(value => value.id)).toEqual([NEUTRAL_V3_PRESET_ID, NEUTRAL_V2_PRESET_ID, NEUTRAL_PRESET_ID]); expect(cleaned.general!.selected).toBe(NEUTRAL_PRESET_ID);
-    for (const task of promptTasks) expect(cleaned.presets[task].some(value => value.id === `default-${task}-v4`)).toBe(true);
+    for (const task of editionTasks) expect(cleaned.presets[task].some(value => value.id === `default-${task}-v4`)).toBe(true);
     expect(cleaned.presets).toEqual(before.presets); expect(cleaned.catalogCleanupVersion).toBe(2); expect(normalizePromptTemplates(cleaned)).toEqual(cleaned);
   });
   it('retains modified, copied or bound initial Dramatron for explicit author recovery', () => {
@@ -41,7 +42,7 @@ describe('small built-in catalog and safe retirement', () => {
   it('ships the new defaults alongside all previously supported built-in editions', () => {
     const settings = defaultPromptTemplates();
     expect(settings.general!.presets.map(preset => preset.id)).toEqual([NEUTRAL_V3_PRESET_ID, NEUTRAL_V2_PRESET_ID, NEUTRAL_PRESET_ID]);
-    for (const task of promptTasks) expect(settings.presets[task].map(preset => preset.id)).toEqual(task === 'image' ? ['default-image-v5', 'default-image-v4', 'default-image-v3'] : [`default-${task}-v5`, `default-${task}-v4`, `default-${task}`, `default-${task}-v3`]);
+    for (const task of editionTasks) expect(settings.presets[task].map(preset => preset.id)).toEqual(task === 'image' ? ['default-image-v5', 'default-image-v4', 'default-image-v3'] : [`default-${task}-v5`, `default-${task}-v4`, `default-${task}`, `default-${task}-v3`]);
     expect(validatePromptTemplates(settings)).toEqual(settings);
   });
   it('recognizes every complete previous default and cleans it once without mutating input', () => {
@@ -70,7 +71,7 @@ describe('small built-in catalog and safe retirement', () => {
     const cleaned = normalizePromptTemplates(settings);
     expect(cleaned.general!.selected).toBe(NEUTRAL_PRESET_ID); expect(cleaned.selected.writing).toBe('default-writing'); expect(() => validatePromptTemplates(cleaned)).not.toThrow();
     expect(cleaned.general!.presets.map(value => value.id)).toEqual([NEUTRAL_PRESET_ID, NEUTRAL_V2_PRESET_ID, NEUTRAL_V3_PRESET_ID]);
-    for (const task of promptTasks) expect(cleaned.presets[task].some(value => value.id === `default-${task}-v4`)).toBe(true);
+    for (const task of editionTasks) expect(cleaned.presets[task].some(value => value.id === `default-${task}-v4`)).toBe(true);
   });
   it('does not repeat cleanup or resurrect deliberately deleted new editions', () => {
     const settings = previousCatalog(); settings.catalogCleanupVersion = 2;
@@ -80,7 +81,7 @@ describe('small built-in catalog and safe retirement', () => {
   });
   it('defers additions for full author catalogs then retries without displacing entries', () => {
     const settings = withPriorDefaultSelections();
-    for (const task of promptTasks) settings.presets[task] = settings.presets[task].filter(preset => !/-v[45]$/.test(preset.id));
+    for (const task of editionTasks) settings.presets[task] = settings.presets[task].filter(preset => !/-v[45]$/.test(preset.id));
     settings.general!.catalogVersion = 0; settings.general!.presets = Array.from({ length: 20 }, (_, i) => ({ ...settings.general!.presets[0], id: `author-${i}`, blocks: [{ id: 'slot', name: '任务', role: 'system', enabled: true, slot: 'task', content: '' }] })); settings.general!.selected = 'author-0';
     settings.taskCatalogVersions!.writing = 0; settings.presets.writing = Array.from({ length: 20 }, (_, i) => ({ ...settings.presets.writing[0], id: `author-${i}` })); settings.selected.writing = 'author-0';
     const full = normalizePromptTemplates(settings); expect(full).toEqual(settings);
@@ -102,7 +103,7 @@ describe('portable presets, tasks and full prompt backup', () => {
   });
   it.each(promptScopes)('%s round-trips content and creates new IDs on each import', scope => {
     const settings = defaultPromptTemplates(); settings.general!.selected = NEUTRAL_PRESET_ID;
-    if (scope !== 'general') settings.selected[scope] = `default-${scope}-v3`;
+    if (scope !== 'general' && scope !== 'recall') settings.selected[scope] = `default-${scope}-v3`;
     const data = exportPromptPreset(settings, scope); const text = JSON.stringify(data); const first = preparePromptImport(text, settings);
     expect(first.kind).toBe('preset'); if (first.kind !== 'preset') return;
     const imported = promptPresetList(first.templates, scope).find(preset => preset.id === first.presetId)!;

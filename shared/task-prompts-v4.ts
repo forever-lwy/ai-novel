@@ -1,13 +1,14 @@
-import type { PromptBlock, PromptPreset, PromptTask } from './types.js';
+import type { PromptBlock, PromptPreset } from './types.js';
+import type { EditionTask } from './task-prompts-v3.js';
 import { NEUTRAL_V2_PRESET_ID } from './neutral-preset-v2.js';
 
-export const TASK_V4_PRESET_IDS: Record<PromptTask, string> = {
+export const TASK_V4_PRESET_IDS: Record<EditionTask, string> = {
   writing: 'default-writing-v4', extraction: 'default-extraction-v4', compression: 'default-compression-v4', image: 'default-image-v4',
 };
 const block = (id: string, name: string, role: PromptBlock['role'], content: string): PromptBlock => ({ id, name, role, content, enabled: true });
 
 /** New editions leave every saved earlier edition available and editable. */
-export function taskPresetsV4(extractionRules: string, compressionRules: string): Record<PromptTask, PromptPreset> {
+export function taskPresetsV4(extractionRules: string, compressionRules: string): Record<EditionTask, PromptPreset> {
   return {
     writing: {
       id: TASK_V4_PRESET_IDS.writing, name: '正文写作 v4 · 清晰分区', generalPresetId: NEUTRAL_V2_PRESET_ID,

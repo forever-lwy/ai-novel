@@ -27,7 +27,7 @@ import { httpSecurityConfig, safeRequestLog, RequestRateLimit } from './http-sec
 import { checkBackupSize, MAX_BACKUP_BYTES } from './backup-limits.js';
 import type { Source, SourcePreview, Settings, Entity, Foreshadow, Job, CapturedModelResponse, ModelRequestSnapshot } from '../shared/types.js';
 import { modelRoles, resolveModelConfig } from '../shared/model-settings.js';
-import { validatePromptTemplates } from '../shared/prompt-templates.js';
+import { promptTasks, validatePromptTemplates } from '../shared/prompt-templates.js';
 import { imageSettingsSchema, modelNameSchema, providerSchema, modelRoleSchema, settingsSchema, parseProjectSettingsOverrides } from './settings-schema.js';
 import { parseTaskSettings } from '../shared/task-settings.js';
 import type { PromptPreviewInput } from '../shared/prompt-runtime.js';
@@ -37,7 +37,7 @@ const revision = z.string().min(1).max(100);
 const mode = z.enum(['original', 'continuation', 'fanfiction', 'rewrite', 'rpg']);
 const outlineSchema = z.object({ worldview: z.string().max(100000).optional(), locked: z.string().max(100000), fine: z.array(z.object({ chapter: z.number().int().positive(), title: z.string().max(500), goal: z.string().max(20000) })).max(1000).optional() });
 const promptPreviewSchema = z.object({
-  task: z.enum(['writing', 'extraction', 'compression', 'image']), templates: z.unknown(), protocol: providerSchema.shape.protocol,
+  task: z.enum(promptTasks), templates: z.unknown(), protocol: providerSchema.shape.protocol,
   imageSettings: imageSettingsSchema.optional(),
   variables: z.record(z.string().max(100), z.string().max(200000)).refine(value => Object.keys(value).length <= 150, '示例变量过多'),
   runtime: z.object({ extractionOutputMode: z.enum(['prompt', 'structured', 'tool']).optional(), illustrations: z.object({ portrait: z.boolean(), cg: z.boolean() }).strict().optional(), chapterAnswer: z.string().max(20000).optional(), rpg: z.object({ character: z.object({ kind: z.enum(['original', 'existing']), name: z.string().max(300), description: z.string().max(20000) }).strict(), entryInstruction: z.string().max(20000) }).strict().optional() }).strict(),
@@ -343,10 +343,11 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
   app.put('/api/projects/:id/settings', async request => {
     const projectId = param(request); store.getProject(projectId);
     const body = z.object({ revision: z.string().min(1).max(100), overrides: z.unknown() }).strict().parse(request.body);
+    const global = settings.get();
     let overrides;
-    try { overrides = parseProjectSettingsOverrides(body.overrides); }
+    try { overrides = parseProjectSettingsOverrides(body.overrides, readProjectSettings(store.db, projectId).overrides.promptTemplates ?? global.promptTemplates); }
     catch (error) { fail(error instanceof Error ? error.message : '作品设置格式无效。'); }
-    const effective = normalizeSettings(resolveProjectSettings(settings.get(), overrides));
+    const effective = normalizeSettings(resolveProjectSettings(global, overrides));
     const providerExists = (id: string) => !id || effective.providers.some(provider => provider.id === id);
     for (const role of modelRoles) {
       const task = overrides.tasks?.[role];
@@ -377,19 +378,19 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
   });
   app.put('/api/settings', async request => {
     const input = settingsSchema.parse(request.body) as Settings;
+    const current = settings.get();
     if (input.recallProviderId === undefined) {
-      const current = settings.get();
       input.recallProviderId = current.recallProviderId; input.recallModel = current.recallModel;
       const profiles = input.modelParameters ?? [];
       input.modelParameters = [...profiles, ...(current.modelParameters ?? []).filter(profile => profile.role === 'recall' && !profiles.some(value => value.role === 'recall' && value.providerId === profile.providerId && value.model.trim() === profile.model.trim()))];
     }
     if (input.providers.some(provider => hasUrlCredentials(provider.baseUrl))) fail('服务地址不能包含密钥或 Token 查询参数，请移到独立密钥字段。');
     if (input.promptTemplates !== undefined) {
-      try { input.promptTemplates = validatePromptTemplates(input.promptTemplates); }
+      try { input.promptTemplates = validatePromptTemplates(input.promptTemplates, current.promptTemplates); }
       catch (error) { fail(error instanceof Error ? error.message : '提示词编排配置无效。'); }
-    } else input.promptTemplates = settings.get().promptTemplates;
-    if (input.imageSettings === undefined) input.imageSettings = settings.get().imageSettings;
-    input.taskSettings = input.taskSettings === undefined ? settings.get().taskSettings : parseTaskSettings(input.taskSettings, settings.get().taskSettings);
+    } else input.promptTemplates = current.promptTemplates;
+    if (input.imageSettings === undefined) input.imageSettings = current.imageSettings;
+    input.taskSettings = input.taskSettings === undefined ? current.taskSettings : parseTaskSettings(input.taskSettings, current.taskSettings);
     const originalProfiles = new Set<string>();
     for (const profile of input.modelParameters ?? []) {
       const key = JSON.stringify([profile.role ?? null, profile.providerId, profile.model]);

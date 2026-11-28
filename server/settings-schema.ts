@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { modelRoles } from '../shared/model-settings.js';
-import type { ProjectSettingsOverrides } from '../shared/types.js';
+import type { ProjectSettingsOverrides, PromptTemplateSettings } from '../shared/types.js';
 import { parseTaskSettings, recallTaskSettingsSchema, writingTaskSettingsSchema } from '../shared/task-settings.js';
 import { validatePromptTemplates } from '../shared/prompt-templates.js';
 
-export function parseProjectSettingsOverrides(value: unknown): ProjectSettingsOverrides {
+export function parseProjectSettingsOverrides(value: unknown, previousTemplates?: PromptTemplateSettings): ProjectSettingsOverrides {
   const task = z.object({ providerId: z.string().max(100), model: modelNameSchema, modelParameters: z.array(modelProfileSchema).max(3000) }).strict();
   const parsed = z.object({
     tasks: z.object({ writing: task.extend({ writing: writingTaskSettingsSchema.optional() }).optional(), planning: task.optional(), extraction: task.extend({ extraction: z.unknown().optional() }).optional(), recall: task.extend({ recall: recallTaskSettingsSchema.optional() }).optional() }).strict().optional(),
@@ -36,7 +36,7 @@ export function parseProjectSettingsOverrides(value: unknown): ProjectSettingsOv
     }
     if (!Object.keys(result.tasks).length) delete result.tasks;
   }
-  if (parsed.promptTemplates !== undefined) result.promptTemplates = validatePromptTemplates(parsed.promptTemplates);
+  if (parsed.promptTemplates !== undefined) result.promptTemplates = validatePromptTemplates(parsed.promptTemplates, previousTemplates);
   if (parsed.imageSettings) result.imageSettings = parsed.imageSettings;
   return result;
 }

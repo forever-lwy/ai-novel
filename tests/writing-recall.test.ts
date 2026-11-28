@@ -34,7 +34,7 @@ function fixture() {
   const write = vi.fn(async () => '作者要求的新正文。');
   const models: TextModels = {
     generateStructured: vi.fn(async (provider, request, validate) => {
-      if (request.system.includes('# 写作原文召回')) {
+      if (request.system.includes('# 召回结果\n')) {
         recalled.push(request); expect(provider.model).toBe(config.recallProviderId ? 'recaller' : 'writer');
         const value = await select(request);
         request.onResponse?.({ rawResponse: JSON.stringify(value), text: JSON.stringify(value), inputTokens: 11, outputTokens: 7 });
@@ -44,7 +44,7 @@ function fixture() {
     }),
     generateText: vi.fn(async (_provider, request) => { written.push(request); return { text: await write(), inputTokens: 13, outputTokens: 9 }; }),
   };
-  function engine() { const value = new StoryEngine(store, () => config, models); engines.push(value); return value; }
+  function engine(getSettings: (projectId?: string) => Settings = () => config) { const value = new StoryEngine(store, getSettings, models); engines.push(value); return value; }
   function append(title: string, text: string) {
     const saved = store.saveChapter(project.mainBranchId, { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, title, text });
     const chapter = saved.state.chapters.at(-1)!;
@@ -63,6 +63,44 @@ function fixture() {
 }
 
 describe('writing recall before prose generation', () => {
+  it('uses the project recall preset and its general framework on the writing model, keeping the selection contract with a minimal preset', async () => {
+    const f = fixture(); f.config.recallProviderId = ''; f.config.taskSettings!.writing = { recentChapterCount: 0 };
+    const templates = defaultPromptTemplates();
+    const general = structuredClone(templates.general!.presets[0]);
+    general.id = 'project-framework';
+    general.variables = { maxChapters: '作者自己的通用变量' };
+    general.blocks.unshift({ id: 'selector', name: '作品规则', role: 'system', enabled: true, tasks: ['recall'], content: '本作品召回 {{projectTitle}} / {{maxChapters}}' });
+    general.responseCarrier = { name: 'return_selection', field: 'content', archive: false };
+    templates.general!.presets.push(general);
+    const preset = templates.presets.recall[0]; preset.generalPresetId = general.id;
+    preset.blocks = [{ id: 'query', name: '选章要求', role: 'user', enabled: true, content: '召回条件 {{instruction}} / 上限 {{maxChapters}}' }];
+    const distant = f.append('遥远的约定', '只有选中章节才会带入的原文。');
+    f.select.mockImplementation(async request => {
+      expect(request.system).toContain('本作品召回 原文召回测试 / 作者自己的通用变量');
+      expect(request.prompt).toContain('召回条件 保留遥远章节'); expect(request.prompt).toContain('上限 5');
+      expect(request.responseCarrier?.name).toBe('return_selection');
+      expect(request.system).toContain('chapterKeys'); expect(request.system).not.toContain('# 正文阶段');
+      const candidates = catalog(request); expect(candidates.map(chapter => chapter.title)).toEqual([distant.title]);
+      return { chapterKeys: [candidates[0].key] };
+    });
+    const engine = f.engine(projectId => projectId === f.project.id ? { ...f.config, promptTemplates: templates } : f.config);
+    const job = f.start(engine); engine.start();
+    expect((await terminal(engine, job.id)).status).toBe('completed');
+    expect(f.recalled).toHaveLength(1); expect(f.written).toHaveLength(1);
+    expect(f.written[0].prompt).toContain(distant.text); expect(f.written[0].system).not.toContain('本作品召回');
+  });
+
+  it('checks the complete general framework against the recall model budget before sending', async () => {
+    const f = fixture(); f.config.taskSettings!.writing = { recentChapterCount: 0 };
+    const templates = defaultPromptTemplates(); f.config.promptTemplates = templates;
+    templates.general!.presets[0].blocks[0].content += '很长的通用要求'.repeat(1800);
+    f.config.modelParameters!.find(profile => profile.role === 'recall')!.contextTokens = 4096;
+    f.append('遥远的约定', '候选章节。');
+    const engine = f.engine(); const job = f.start(engine); engine.start();
+    expect((await terminal(engine, job.id)).error).toContain('超过上下文上限');
+    expect(f.recalled).toHaveLength(0); expect(f.written).toHaveLength(0);
+  });
+
   it('provides the entire first rewritten chapter and distant selected prose even when a custom preset omits all materials', async () => {
     const f = fixture(); f.minimalPrompt();
     const first = f.append('开篇', '开篇完整原文第一段。\n\n从头改写也必须看到的末段。');

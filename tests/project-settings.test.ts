@@ -37,7 +37,7 @@ function localOverrides(settings: Settings): ProjectSettingsOverrides {
   tasks.recall!.recall = { maxChapters: 8 };
   tasks.extraction!.extraction = { outputMode: 'structured', autoRetry: false, maxRetries: 1, retryDelayMs: 0 };
   const promptTemplates = structuredClone(settings.promptTemplates!);
-  for (const task of ['writing', 'extraction', 'compression', 'image'] as const) {
+  for (const task of ['writing', 'extraction', 'compression', 'image', 'recall'] as const) {
     const preset = promptTemplates.presets[task].find(preset => preset.id === promptTemplates.selected[task])!;
     preset.blocks.push({ id: `project-${task}`, name: '作品规则', role: 'system', enabled: true, content: `PROJECT_${task} {{projectTitle}}` });
   }
@@ -114,6 +114,32 @@ it('inherits writing controls for legacy model overrides and isolates new writin
   const reset = await ctx.save({ tasks: { extraction } }, next.json().revision);
   expect(reset.json().effective.taskSettings.writing).toEqual(global.taskSettings!.writing);
   expect(reset.json().effective.taskSettings.extraction).toEqual(extraction.extraction);
+});
+
+it('preserves recall presets and selections when an older client saves global or project prompts', async () => {
+  const ctx = await context();
+  const settings = ctx.settings.public();
+  const prompts = settings.promptTemplates!;
+  prompts.presets.recall.push({ ...structuredClone(prompts.presets.recall[0]), id: 'global-recall', name: '全局选章规则' });
+  prompts.selected.recall = 'global-recall';
+  expect((await ctx.app.inject({ method: 'PUT', url: '/api/settings', cookies: ctx.cookies, payload: settings })).statusCode).toBe(200);
+  const local = structuredClone(prompts);
+  local.presets.recall[1].id = 'project-recall'; local.presets.recall[1].name = '作品选章规则'; local.selected.recall = 'project-recall';
+  const projectSave = await ctx.save({ promptTemplates: local }); expect(projectSave.statusCode).toBe(200);
+  const { recall: _catalog, ...presets } = prompts.presets;
+  const { recall: _selection, ...selected } = prompts.selected;
+  const old = { ...prompts, presets, selected };
+  const legacySave = await ctx.app.inject({ method: 'PUT', url: '/api/settings', cookies: ctx.cookies, payload: { ...settings, promptTemplates: old } });
+  expect(legacySave.statusCode).toBe(200); expect(legacySave.json().promptTemplates).toEqual(prompts);
+  const projectUpdate = await ctx.save({ promptTemplates: old }, projectSave.json().revision);
+  expect(projectUpdate.statusCode).toBe(200); expect(projectUpdate.json().overrides.promptTemplates).toEqual(local);
+
+  const backup = ctx.store.exportProject(ctx.project.id);
+  const restored = ctx.store.restoreProject({ ...backup, projectSettings: { promptTemplates: old } });
+  const upgraded = ctx.settings.get(restored.id).promptTemplates!;
+  expect(upgraded.selected).toEqual({ ...selected, recall: 'default-recall' });
+  expect(upgraded.presets.recall[0].generalPresetId).toBeUndefined();
+  expect(upgraded.general).toEqual(old.general);
 });
 
 it('preserves omitted optional parameters and explicit empty selections instead of filling from global', async () => {

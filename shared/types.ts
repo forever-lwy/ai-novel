@@ -53,7 +53,7 @@ export interface ProviderConfig extends ModelParameters {
 /** Generation fields and model are accepted only when upgrading older settings. */
 export type ProviderConnection = Omit<ProviderConfig, keyof ModelParameters | 'model'> & Partial<ModelParameters> & { model?: string; hasUrlCredentials?: boolean };
 export interface ProviderModel { id: string; name?: string }
-export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image';
+export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'recall';
 export type PromptScope = PromptTask | 'general';
 export type WritingOutputMode = 'text' | 'tool';
 export type PromptFeature = 'snow' | 'literal' | 'tavern' | 'cot-three' | 'cot-single' | 'defense-normal' | 'defense-laoda' | 'defense-v08';
@@ -63,9 +63,9 @@ export interface ResponseCarrier { name: string; field: string; archive?: boolea
 export interface PromptMessage { role: 'system' | 'user' | 'assistant'; content: string; carrierPart?: 'guide' | 'description' | 'field'; tavernDialogue?: boolean }
 export interface PromptBlock extends PromptMessage { id: string; name: string; enabled: boolean; modes?: Mode[]; tasks?: (PromptTask | 'planning')[]; feature?: PromptFeature; slot?: 'task' }
 export interface PromptPreset { id: string; name: string; blocks: PromptBlock[]; variables?: Record<string, string>; useGeneral?: boolean; generalPresetId?: string; writingOutputMode?: WritingOutputMode; toolTransport?: boolean; textFilter?: PromptTextFilter; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn' }
-export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<PromptTask, number>>; catalogCleanupVersion?: number }
+export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<Exclude<PromptTask, 'recall'>, number>>; catalogCleanupVersion?: number }
 /** Frozen catalog snapshots predate the image task. */
-export type LegacyPromptTemplateSettings = Omit<PromptTemplateSettings, 'presets' | 'selected'> & { presets: Record<Exclude<PromptTask, 'image'>, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<Exclude<PromptTask, 'image'>, string> & { planning?: string } };
+export type LegacyPromptTemplateSettings = Omit<PromptTemplateSettings, 'presets' | 'selected'> & { presets: Record<Exclude<PromptTask, 'image' | 'recall'>, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<Exclude<PromptTask, 'image' | 'recall'>, string> & { planning?: string } };
 export interface ImageSettings {
   providerId: string; model: string; protocol: 'openai-images' | 'gemini' | 'together-images'; size: string;
   quality: 'auto' | 'low' | 'medium' | 'high' | 'standard' | 'hd' | 'xhigh' | 'max'; stylePrompt: string; autoPortrait: boolean; autoCG: boolean; timeoutMs: number;

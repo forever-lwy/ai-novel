@@ -20,10 +20,13 @@ const protocolLabels: Record<ProviderProtocol, string> = { 'openai-chat': 'OpenA
 type Naming = { kind: 'preset' | 'block' | 'import'; operation: 'create' | 'copy' | 'rename' | 'import'; name: string; blockId?: string;
   imported?: { task: PromptScope; templates: PromptTemplateSettings; presetId: string; generalPresetId?: string; generalName?: string } };
 
-function sampleValue(key: string) {
+function sampleValue(task: PromptTask, key: string) {
+  if (task === 'recall' && key === 'sourceText') return '';
+  if (task === 'extraction' && key === 'context') return '名称对照（仅用于统一称呼，不是新增事实的证据）：[{"kind":"character","name":"林舟","aliases":[]}]\n尚未揭晓的伏笔索引（不可据此推断答案）：[]';
   const samples: Record<string, string> = {
     mode: 'original', title: '雾港来信', projectTitle: '雾港来信', premise: '一位年轻的信使在封港前收到一封寄给失踪船长的信。',
     instruction: '让信使在码头发现第一个线索，注意环境描写，暂时不要揭晓船长的去向。', maxWords: '1500',
+    recallCandidates: '[{"key":"sample-letter","collection":"story","title":"船长的来信","summary":"信使见过船长使用的蓝色火漆。"}]', rpgContext: '', maxChapters: '',
     chapterTitle: '雨夜码头', chapterNumber: '待写章节', chapterIndex: '', chapterCount: '', chapterId: 'sample-chapter',
     text: '雨水浸透了信使的斗篷。他把盖着蓝色火漆的信藏进怀里，沿着码头寻找失踪船长。',
     paragraphs: '1. 雨水浸透了信使的斗篷。\n2. 他把盖着蓝色火漆的信藏进怀里，沿着码头寻找失踪船长。',
@@ -69,7 +72,9 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   const [rpgSample, setRpgSample] = useState({ character: { kind: 'original' as 'original' | 'existing', name: '林舟', description: '没有超自然能力的年轻信使。' }, entryInstruction: '从雨夜码头进入故事。' });
   const [chapterAnswer, setChapterAnswer] = useState('');
   const [compiledPreview, setCompiledPreview] = useState<{ key: string; result?: PromptPreviewResult; error?: string }>();
-  const [samples, setSamples] = useState<Record<PromptTask, Record<string, string>>>(() => Object.fromEntries(promptTasks.map(value => [value, Object.fromEntries(promptVariables[value].map(variable => [variable.key, value === 'extraction' && variable.key === 'context' ? '名称对照（仅用于统一称呼，不是新增事实的证据）：[{"kind":"character","name":"林舟","aliases":[]}]\n尚未揭晓的伏笔索引（不可据此推断答案）：[]' : sampleValue(variable.key)]))])) as Record<PromptTask, Record<string, string>>);
+  const [samples, setSamples] = useState(() => Object.fromEntries(promptTasks.map(task => [
+    task, Object.fromEntries(promptVariables[task].map(({ key }) => [key, sampleValue(task, key)])),
+  ])) as Record<PromptTask, Record<string, string>>);
   const fileInput = useRef<HTMLInputElement>(null);
   const textareas = useRef(new Map<string, HTMLTextAreaElement>());
   const currentSettings = useRef(settings);
@@ -84,17 +89,24 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   const targetBlock = preset.blocks.find(block => block.id === insertBlock) || preset.blocks[0];
   let validationError = '';
   try { validatePromptTemplates(templates); } catch (error) { validationError = (error as Error).message; }
-  let compileError = '';
-  try { compilePrompt(templates, previewTask, samples[previewTask]); } catch (error) { compileError = (error as Error).message; }
-  const providerId = previewTask === 'writing' ? settings.writingProviderId : previewTask === 'extraction' ? settings.extractionProviderId : previewTask === 'image' ? settings.imageSettings?.promptProviderId || settings.planningProviderId || settings.writingProviderId : settings.planningProviderId;
+  const providerId = {
+    writing: settings.writingProviderId, extraction: settings.extractionProviderId, compression: settings.planningProviderId,
+    image: settings.imageSettings?.promptProviderId || settings.planningProviderId || settings.writingProviderId,
+    recall: settings.recallProviderId || settings.writingProviderId,
+  }[previewTask];
   const protocol = protocolOverride || settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat';
   const images = normalizeImageSettings(settings.imageSettings);
   const previewTemplates = task === 'general' ? { ...templates, presets: { ...templates.presets, [previewTask]: templates.presets[previewTask].map(value => value.id === templates.selected[previewTask] ? { ...value, useGeneral: true, generalPresetId: preset.id } : value) } } : templates;
-  const previewInput: PromptPreviewInput = { task: previewTask, templates: previewTemplates, variables: samples[previewTask], protocol, imageSettings: images, runtime: {
-    extractionOutputMode: normalizeTaskSettings(settings.taskSettings).extraction.outputMode,
+  const taskSettings = normalizeTaskSettings(settings.taskSettings);
+  const previewVariables = previewTask === 'recall' ? { ...samples.recall, maxChapters: samples.recall.maxChapters || String(taskSettings.recall.maxChapters) } : samples[previewTask];
+  const previewRpg = (previewTask === 'writing' || previewTask === 'recall') && previewVariables.mode === 'rpg';
+  const previewInput: PromptPreviewInput = { task: previewTask, templates: previewTemplates, variables: previewVariables, protocol, imageSettings: images, runtime: {
+    extractionOutputMode: taskSettings.extraction.outputMode,
     illustrations: { portrait: Boolean(images.providerId && images.model && images.autoPortrait), cg: Boolean(images.providerId && images.model && images.autoCG) },
-    ...(previewTask === 'writing' && samples.writing.mode === 'rpg' ? { rpg: rpgSample, chapterAnswer } : {}),
+    ...(previewRpg ? { rpg: rpgSample, chapterAnswer } : {}),
   } };
+  let compileError = '';
+  try { compilePrompt(previewTemplates, previewTask, previewVariables, previewInput.runtime); } catch (error) { compileError = (error as Error).message; }
   const previewKey = JSON.stringify(previewInput);
   const preview = compiledPreview?.key === previewKey ? compiledPreview.result : undefined;
   const previewError = compileError || (compiledPreview?.key === previewKey ? compiledPreview.error : '');
@@ -190,7 +202,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
     const url = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json;charset=utf-8' }));
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${all ? '全部提示词' : preset.name.replace(/[\\/:*?"<>|]/g, '_') || '提示词预设'}.json`; anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setFeedback(all ? '已导出全部通用预设、四类任务提示词与当前选择。' : '已导出当前预设及其搭配的通用预设。');
+    setFeedback(all ? '已导出全部通用预设、任务提示词与当前选择。' : '已导出当前预设及其搭配的通用预设。');
   }
   function importPreset(text: string) {
     try {
@@ -211,7 +223,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   const scopeDefaults = promptPresetList(defaultPromptTemplates(), task);
   const resetDefaultId = resetTarget?.presetId === preset.id && scopeDefaults.some(value => value.id === resetTarget.defaultId) ? resetTarget.defaultId : scopeDefaults.find(value => value.id === preset.id)?.id ?? (task === 'general' ? scopeDefaults.find(value => value.textFilter === preset.textFilter)?.id : undefined) ?? scopeDefaults[0].id;
   const body = <div className="prompt-templates-body form-stack">
-    <p className="hint">新增“通用综合 v3 · 清晰分区”与四任务 v5，旧版本继续保留。已有选择不会自动切换，选用 v5 即搭配 v3 框架。其他预设可通过 JSON 导入，修改后点击“保存设置”生效。</p>
+    <p className="hint">原文召回默认跟随当前通用预设。正文、提取、压缩和生图的 v5 预设搭配“通用综合 v3 · 清晰分区”。可为每个任务另选通用预设，修改后点击“保存设置”生效。</p>
       <div className="prompt-task-tabs" role="tablist" aria-label="提示词任务">{promptScopes.map(value => <button type="button" key={value} role="tab" aria-selected={task === value} className={task === value ? 'active' : ''} disabled={disabled} onClick={() => selectTask(value)}>{promptScopeLabels[value]}</button>)}</div>
       <div className="row wrap" aria-label="提示词导入导出">
         <button type="button" className="button secondary small" disabled={disabled} onClick={() => fileInput.current?.click()}><Upload size={14} />导入预设或任务提示词</button>
@@ -256,8 +268,8 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
         <details className="prompt-inner-fold" open><summary>最终发送预览 · 使用示例素材</summary><div className="form-stack">
           <p className="hint">按实际发送流程展开全部提示词，包括 JSON 格式要求、写作阶段和所选场景的附加规则，不调用模型。这里使用可编辑的示例素材；实际任务会换成对应作品资料。RPG 展示新章首轮，后续真实问答及工具返回可在每轮请求诊断中查看。</p>
           <div className="form-grid">{task === 'general' && <label>预览搭配的任务<select aria-label="预览搭配的任务" value={generalPreviewTask} onChange={event => setGeneralPreviewTask(event.target.value as PromptTask)}>{promptTasks.map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}<label>预览接口协议<select aria-label="预览接口协议" value={protocolOverride} onChange={event => setProtocolOverride(event.target.value as ProviderProtocol | '')}><option value="">跟随任务模型（{protocolLabels[settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat']}）</option>{Object.entries(protocolLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
-          {previewTask === 'writing' && samples.writing.mode === 'rpg' && <fieldset className="form-stack"><legend>RPG 示例资料</legend><label>角色来源<select aria-label="示例 RPG 角色来源" value={rpgSample.character.kind} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, kind: event.target.value as 'original' | 'existing' } }))}><option value="original">原创角色</option><option value="existing">已有角色</option></select></label><label>角色姓名<input aria-label="示例 RPG 角色姓名" value={rpgSample.character.name} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, name: event.target.value } }))} /></label><label>角色设定<textarea aria-label="示例 RPG 角色设定" value={rpgSample.character.description} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, description: event.target.value } }))} /></label><label>入场要求<textarea aria-label="示例 RPG 入场要求" value={rpgSample.entryInstruction} onChange={event => setRpgSample(value => ({ ...value, entryInstruction: event.target.value }))} /></label><label>上一章已确认的行动（无则留空）<textarea aria-label="示例 RPG 章末行动" value={chapterAnswer} onChange={event => setChapterAnswer(event.target.value)} /></label></fieldset>}
-          <details className="prompt-example-values"><summary>编辑示例变量</summary><div className="form-stack">{promptVariables[previewTask].map(variable => <label key={variable.key}>{variable.label} <code>{`{{${variable.key}}}`}</code>{variable.key === 'mode' ? <select aria-label={`示例变量 ${variable.key}`} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))}>{modes.map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select> : <textarea aria-label={`示例变量 ${variable.key}`} rows={2} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))} />}</label>)}</div></details>
+          {previewRpg && <fieldset className="form-stack"><legend>RPG 示例资料</legend><label>角色来源<select aria-label="示例 RPG 角色来源" value={rpgSample.character.kind} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, kind: event.target.value as 'original' | 'existing' } }))}><option value="original">原创角色</option><option value="existing">已有角色</option></select></label><label>角色姓名<input aria-label="示例 RPG 角色姓名" value={rpgSample.character.name} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, name: event.target.value } }))} /></label><label>角色设定<textarea aria-label="示例 RPG 角色设定" value={rpgSample.character.description} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, description: event.target.value } }))} /></label><label>入场要求<textarea aria-label="示例 RPG 入场要求" value={rpgSample.entryInstruction} onChange={event => setRpgSample(value => ({ ...value, entryInstruction: event.target.value }))} /></label><label>上一章已确认的行动（无则留空）<textarea aria-label="示例 RPG 章末行动" value={chapterAnswer} onChange={event => setChapterAnswer(event.target.value)} /></label></fieldset>}
+          <details className="prompt-example-values"><summary>编辑示例变量</summary><div className="form-stack">{promptVariables[previewTask].map(variable => <label key={variable.key}>{variable.label} <code>{`{{${variable.key}}}`}</code>{variable.key === 'mode' ? <select aria-label={`示例变量 ${variable.key}`} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))}>{modes.map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select> : <textarea aria-label={`示例变量 ${variable.key}`} rows={2} placeholder={variable.key === 'maxChapters' ? String(taskSettings.recall.maxChapters) : undefined} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))} />}</label>)}</div></details>
           {previewError ? <Notice error={previewError} /> : !preview ? <p className="hint" role="status">正在编排完整预览…</p> : <>
             <p className="hint">本次程序规则（已完整列入下方消息）：{preview.runtimeBlocks.map(block => block.name).join('、')}{previewTask === 'writing' && samples.writing.mode === 'rpg' ? '、本章累计字数提醒' : ''}。这些规则对应程序的任务边界，随任务条件变化。</p>
             <div className="prompt-preview-messages" aria-label="提示词编译预览">{preview.messages.map((message, index) => <section className="prompt-preview-message" key={index} data-role={message.role}><span>{index + 1}. {roleLabels[message.role]}</span><pre>{message.content}</pre></section>)}</div>
@@ -267,13 +279,13 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
           <p className="hint">Chat / Responses 按消息顺序展示；Claude / Gemini 将系统块合并到系统区。提取和压缩继续校验输出结构与证据。预览使用示例模型及参数，实际模型、生成参数与素材以当次请求诊断为准。</p>
         </div></details>
         <details className="prompt-inner-fold"><summary>导入与导出预设 JSON</summary><div className="form-stack">
-          <p className="hint">顶部可导入或导出通用预设和四类任务提示词，也可备份整套提示词；这里可粘贴相同 JSON。单项导入只新增副本，并选择新增项；其他任务的选择保留。任务导出包含搭配的通用预设。整套导入会先确认替换当前提示词编辑。文件不包含供应商连接或 API 密钥，兼容旧版任务预设。</p>
+          <p className="hint">顶部可导入或导出通用预设和各类任务提示词，也可备份整套提示词；这里可粘贴相同 JSON。单项导入只新增副本，并选择新增项；其他任务的选择保留。任务导出包含搭配的通用预设。整套导入会先确认替换当前提示词编辑。文件不包含供应商连接或 API 密钥，兼容旧版任务预设。</p>
           <label>或粘贴预设 JSON<textarea aria-label="导入提示词预设 JSON" className="prompt-content-input" rows={5} value={importText} disabled={disabled} onChange={event => setImportText(event.target.value)} spellCheck={false} /></label><button type="button" className="button secondary small align-start" disabled={disabled || !importText.trim()} onClick={() => importPreset(importText)}>从 JSON 新增预设</button>
         </div></details>
       </section>
       {validationError && <Notice error={`提示词暂不能保存：${validationError}`} />}{actionError && <Notice error={actionError} />}{feedback && <p className="hint" role="status">{feedback}</p>}
     </div>;
-  return <>{embedded ? <section className="prompt-templates prompt-templates-embedded" data-testid="prompt-templates-panel">{body}</section> : <details className="prompt-templates" data-testid="prompt-templates-panel"><summary>任务提示词与编排 <span>四类任务 · 分块编辑 · 预设</span></summary>{body}</details>}
+  return <>{embedded ? <section className="prompt-templates prompt-templates-embedded" data-testid="prompt-templates-panel">{body}</section> : <details className="prompt-templates" data-testid="prompt-templates-panel"><summary>任务提示词与编排 <span>消息块与预设</span></summary>{body}</details>}
     {collectionImport && createPortal(<Modal title="导入整套提示词" onClose={() => setCollectionImport(undefined)}><div className="form-stack">
       <p>将替换当前编辑中的全部通用预设、任务提示词与选择。点击“保存设置”后写入数据库；供应商连接和模型设置保持原值。</p>
       <ul>{promptScopes.map(scope => <li key={scope}>{promptScopeLabels[scope]}：{promptPresetList(collectionImport, scope).length} 个</li>)}</ul>

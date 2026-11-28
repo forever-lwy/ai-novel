@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compilePrompt, compileTaskPrompt, defaultPromptTemplates, normalizePromptTemplates, promptTasks, validatePromptTemplates } from '../shared/prompt-templates.js';
+import { compilePrompt, compileTaskPrompt, defaultPromptTemplates, normalizePromptTemplates, validatePromptTemplates } from '../shared/prompt-templates.js';
+import { editionTasks } from '../shared/task-prompts-v3.js';
 import { exportPromptPreset, exportPromptTemplates, preparePromptImport } from '../shared/prompt-transfer.js';
 import { neutralGeneralPreset } from '../shared/neutral-preset.js';
 import { NEUTRAL_V2_PRESET_ID } from '../shared/neutral-preset-v2.js';
@@ -13,7 +14,7 @@ function priorCatalog() {
   const value = withPriorDefaultSelections();
   value.general!.presets = value.general!.presets.filter(preset => ![NEUTRAL_V2_PRESET_ID, NEUTRAL_V3_PRESET_ID].includes(preset.id));
   value.general!.catalogVersion = 7;
-  for (const task of promptTasks) value.presets[task] = value.presets[task].filter(preset => ![TASK_V4_PRESET_IDS[task], TASK_V5_PRESET_IDS[task]].includes(preset.id));
+  for (const task of editionTasks) value.presets[task] = value.presets[task].filter(preset => ![TASK_V4_PRESET_IDS[task], TASK_V5_PRESET_IDS[task]].includes(preset.id));
   value.taskCatalogVersions = { writing: 2, extraction: 2, compression: 2, image: 2 };
   return value;
 }
@@ -30,14 +31,14 @@ describe('readable prompt editions and additive catalog migration', () => {
   it('selects v3/v5 for fresh settings while retaining all older built-ins byte-for-byte', () => {
     const fresh = defaultPromptTemplates();
     expect(fresh.general!.selected).toBe(NEUTRAL_V3_PRESET_ID);
-    expect(fresh.selected).toEqual(TASK_V5_PRESET_IDS);
+    expect(fresh.selected).toEqual({ ...TASK_V5_PRESET_IDS, recall: 'default-recall' });
     expect(fresh.general!.presets.find(preset => preset.id === 'general-neutral-v1')).toEqual(neutralGeneralPreset());
     const framework = fresh.general!.presets.find(preset => preset.id === NEUTRAL_V3_PRESET_ID)!;
     expect(framework.textFilter).toBeUndefined();
     expect(framework.responseCarrier).toMatchObject({ archive: false });
     expect(framework.blocks.map(block => block.content).join('\n')).not.toMatch(/<archive|<think|\/workspace\/archive|思考|思维|独立字段|内部/);
     expect(framework).toEqual(neutralGeneralPresetV3());
-    for (const task of promptTasks) {
+    for (const task of editionTasks) {
       expect(fresh.presets[task].some(preset => preset.id === `default-${task}-v3`)).toBe(true);
       if (task !== 'image') expect(fresh.presets[task].some(preset => preset.id === `default-${task}`)).toBe(true);
       expect(fresh.presets[task].some(preset => preset.id === TASK_V4_PRESET_IDS[task] && preset.generalPresetId === NEUTRAL_V2_PRESET_ID)).toBe(true);
@@ -57,15 +58,15 @@ describe('readable prompt editions and additive catalog migration', () => {
     expect(old).toEqual(before);
     expect(upgraded.selected).toEqual(before.selected); expect(upgraded.general!.selected).toBe(before.general!.selected);
     for (const preset of before.general!.presets) expect(upgraded.general!.presets.find(item => item.id === preset.id)).toEqual(preset);
-    for (const task of promptTasks) for (const preset of before.presets[task]) expect(upgraded.presets[task].find(item => item.id === preset.id)).toEqual(preset);
+    for (const task of editionTasks) for (const preset of before.presets[task]) expect(upgraded.presets[task].find(item => item.id === preset.id)).toEqual(preset);
     expect(upgraded.general!.presets.at(-1)!.id).toBe(NEUTRAL_V3_PRESET_ID);
-    for (const task of promptTasks) expect(upgraded.presets[task].at(-1)!.id).toBe(TASK_V5_PRESET_IDS[task]);
+    for (const task of editionTasks) expect(upgraded.presets[task].at(-1)!.id).toBe(TASK_V5_PRESET_IDS[task]);
     expect(normalizePromptTemplates(upgraded)).toEqual(upgraded);
   });
 
   it('does not resurrect editions that the author deleted after the catalog milestone', () => {
     const settings = normalizePromptTemplates(priorCatalog());
-    for (const task of promptTasks) settings.presets[task] = settings.presets[task].filter(preset => preset.id !== TASK_V4_PRESET_IDS[task]);
+    for (const task of editionTasks) settings.presets[task] = settings.presets[task].filter(preset => preset.id !== TASK_V4_PRESET_IDS[task]);
     settings.general!.presets = settings.general!.presets.filter(preset => preset.id !== NEUTRAL_V2_PRESET_ID);
     expect(normalizePromptTemplates(settings)).toEqual(settings);
   });
@@ -81,7 +82,7 @@ describe('readable prompt editions and additive catalog migration', () => {
     expect(migrated.general!.selected).toBe('general-neutral-v1');
     expect(migrated.general!.presets.find(preset => preset.id === 'general-neutral-v1')).toEqual(neutralGeneralPreset());
     expect(migrated.general!.presets.some(preset => preset.id === NEUTRAL_V2_PRESET_ID)).toBe(true);
-    for (const task of promptTasks) expect(migrated.presets[task].some(preset => preset.id === TASK_V4_PRESET_IDS[task])).toBe(true);
+    for (const task of editionTasks) expect(migrated.presets[task].some(preset => preset.id === TASK_V4_PRESET_IDS[task])).toBe(true);
     expect(migrated.presets.image.some(preset => preset.id === 'default-image-v3' && !preset.generalPresetId)).toBe(true);
     expect(migrated.presets.image.some(preset => preset.id === TASK_V4_PRESET_IDS.image)).toBe(true);
     expect(() => validatePromptTemplates(migrated)).not.toThrow();
@@ -100,7 +101,7 @@ describe('readable prompt editions and additive catalog migration', () => {
     expect(migrated.general!.selected).toBe('general-neutral-v1');
     expect(migrated.general!.presets.map(preset => preset.id)).toEqual(['general-neutral-v1', NEUTRAL_V2_PRESET_ID, NEUTRAL_V3_PRESET_ID]);
     expect(migrated.general!.presets[0]).toEqual(neutralGeneralPreset());
-    for (const task of promptTasks) {
+    for (const task of editionTasks) {
       for (const preset of before.presets[task]) expect(migrated.presets[task].find(item => item.id === preset.id)).toEqual(preset);
       expect(migrated.presets[task].some(preset => preset.id === TASK_V4_PRESET_IDS[task])).toBe(true);
     }
@@ -131,11 +132,15 @@ describe('readable prompt editions and additive catalog migration', () => {
     }
     tail.content = 'x'.repeat(lower);
     expect(() => validatePromptTemplates(old)).not.toThrow();
+    const { recall: _recallPresets, ...presets } = old.presets;
+    const { recall: _recallSelection, ...selected } = old.selected;
+    expect(validatePromptTemplates({ ...old, presets, selected })).toEqual(old);
+    expect(() => validatePromptTemplates({ ...old, selected })).toThrow('须一起提供');
     const before = structuredClone(old); expect(normalizePromptTemplates(old)).toEqual(before);
     blocks.splice(blocks.findIndex(block => block.id === 'padding-0'), 1);
     const migrated = normalizePromptTemplates(old);
     expect(migrated.general!.presets.some(preset => preset.id === NEUTRAL_V2_PRESET_ID)).toBe(true);
-    for (const task of promptTasks) expect(migrated.presets[task].some(preset => preset.id === TASK_V4_PRESET_IDS[task])).toBe(true);
+    for (const task of editionTasks) expect(migrated.presets[task].some(preset => preset.id === TASK_V4_PRESET_IDS[task])).toBe(true);
   });
 
   it('defers a full catalog and its dependent tasks, then adds without displacing an author entry', () => {
@@ -170,7 +175,7 @@ describe('readable prompt editions and additive catalog migration', () => {
   });
 
   it('compiles every new task from readable materials and retains the old JSON variables for old presets', () => {
-    for (const task of promptTasks) {
+    for (const task of editionTasks) {
       const request = compileTaskPrompt(defaultPromptTemplates(), task, readable);
       expect(request.textFilter).toBeUndefined(); expect(request.responseCarrier).toMatchObject({ archive: false });
       expect(request.prompt).not.toMatch(/<info>|<interaction_history>|<latest_input>|\{\{\w+\}\}/);

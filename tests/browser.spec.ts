@@ -177,6 +177,8 @@ for (const width of [1440, 390]) test(`改写在正式写作前召回远处原�
     const templates = defaultPromptTemplates();
     templates.presets.writing = [{ id: 'recall-minimal', name: '省略原文的自定义提示词', useGeneral: false, writingOutputMode: 'text', blocks: [{ id: 'request', name: '本次要求', role: 'user', enabled: true, content: '{{instruction}}' }] }];
     templates.selected.writing = 'recall-minimal';
+    templates.general!.presets[0].blocks.unshift({ id: 'recall-rule', name: '召回规则', enabled: true, role: 'system', tasks: ['recall'], content: 'E2E_RECALL_FRAMEWORK {{projectTitle}}' });
+    templates.presets.recall[0].blocks[0].content += '\nE2E_RECALL_TASK';
     const settings = { ...original, providers: [...original.providers.filter((provider: any) => provider.id !== 'recall-e2e'), { id: 'recall-e2e', name: '召回验收本地连接', protocol: 'openai-chat', baseUrl: mockUrl }], writingProviderId: 'recall-e2e', writingModel: 'recall-writer', extractionProviderId: 'recall-e2e', extractionModel: 'recall-extractor', recallProviderId: 'recall-e2e', recallModel: 'recall-selector', promptTemplates: templates, taskSettings: { ...original.taskSettings, writing: { recentChapterCount: 1 }, recall: { maxChapters: 1 } } };
     expect((await page.request.put('/api/settings', { data: settings })).ok()).toBeTruthy();
     const restored = await page.request.post('/api/restore', { multipart: { file: { name: 'recall.ai-novel.json.gz', mimeType: 'application/gzip', buffer: backup! } } });
@@ -196,6 +198,11 @@ for (const width of [1440, 390]) test(`改写在正式写作前召回远处原�
     expect(prompt).toContain(targetText); expect(prompt).toContain(distantText); expect(detail.output.request.model).toBe('recall-writer');
     const recall = await (await page.request.get(`/api/jobs/${job.id}/outputs/${outputs.find((output: any) => output.stage === 'recall').id}`)).json();
     expect(recall.output.request.model).toBe('recall-selector');
+    const recallBody = JSON.parse(recall.output.request.body);
+    const recallMessages = recallBody.messages.map((message: { content: string }) => message.content).join('\n');
+    expect(recallMessages).toContain(`E2E_RECALL_FRAMEWORK ${project.title}`); expect(recallMessages).toContain('E2E_RECALL_TASK');
+    expect(recallBody.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['emit_complete_text']);
+    expect(prompt).not.toContain('E2E_RECALL_FRAMEWORK');
     expect((await (await page.request.get(`/api/branches/${project.mainBranchId}`)).json()).state.chapters).toHaveLength(8);
     await expect(page.getByRole('button', { name: '继续创作', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: '继续创作', exact: true }).click();
@@ -2492,14 +2499,14 @@ test('Dramatron 防截断结构按原预设开关互斥，工具模式跳过尾�
   } finally { await page.request.put('/api/settings', { data: previous }); }
 });
 
-test('四类任务和通用预设可用，规划入口移除，世界设定与伏笔仍可编辑', async ({ page }, testInfo) => {
+test('五类任务和通用预设可用，规划入口移除，世界设定与伏笔仍可编辑', async ({ page }, testInfo) => {
   const previous=await (await page.request.get('/api/settings')).json();
   try {
     await page.request.put('/api/settings',{data:{...previous,promptTemplates:defaultPromptTemplates()}});
     await page.goto('/');await page.getByRole('button',{name:'设置',exact:true}).click();const settings=page.getByTestId('settings-page');
     await settings.getByRole('button',{name:'任务模型',exact:true}).click();await selectModelTask(settings, '摘要压缩');await expect(settings.getByLabel('启用剧情规划',{exact:true})).toHaveCount(0);await expect(settings.getByRole('region',{name:'剧情规划模型设置',exact:true})).toHaveCount(0);await expect(settings.getByRole('region',{name:'摘要压缩模型设置',exact:true})).toBeVisible();
     await settings.getByRole('button',{name:'提示词编排',exact:true}).click();const panel=settings.getByTestId('prompt-templates-panel');
-    await expect(panel.getByRole('tab',{name:'剧情规划',exact:true})).toHaveCount(0);await expect(panel.getByRole('tab')).toHaveCount(5);
+    await expect(panel.getByRole('tab',{name:'剧情规划',exact:true})).toHaveCount(0);await expect(panel.getByRole('tab')).toHaveCount(6);
     await expect(panel.getByLabel('提示词块 1 内容',{exact:true})).toHaveValue(/# 当前任务：故事正文/);await expect(panel.getByLabel('提示词块 1 内容',{exact:true})).not.toHaveValue(/日式视觉小说/);
     await panel.getByRole('tab',{name:'通用预设',exact:true}).click();await expect(panel.getByTestId('prompt-block')).toHaveCount(4);await expect(panel.locator('[data-block-id="dramatron-role"]')).toHaveCount(0);await expect(panel.locator('[data-block-id="material-boundary"]')).toHaveCount(0);
     await page.screenshot({path:testInfo.outputPath('protection-only-general-desktop.png'),animations:'disabled'});await settings.getByRole('button',{name:'返回作品',exact:true}).click();
@@ -2550,7 +2557,7 @@ test('新版通用与四任务默认可选、资料预览可读，旧版本保�
     await panel.getByRole('tab', { name: '通用预设', exact: true }).click();
     await expect(panel.getByLabel('当前提示词预设', { exact: true }).locator('option')).toHaveText(['通用综合 v3 · 清晰分区', '通用综合 v2 · 清晰分区', '通用综合 · 中性叙事']);
     const saved = await (await page.request.get('/api/settings')).json();
-    expect(saved.promptTemplates.selected).toEqual(TASK_V5_PRESET_IDS);
+    expect(saved.promptTemplates.selected).toEqual({ ...TASK_V5_PRESET_IDS, recall: 'default-recall' });
     expect(saved.promptTemplates.general.selected).toBe(NEUTRAL_V3_PRESET_ID);
     await page.screenshot({ path: testInfo.outputPath('prompt-v5-desktop.png'), animations: 'disabled' });
     await page.setViewportSize({ width: 390, height: 844 }); await panel.getByLabel('当前提示词预设', { exact: true }).scrollIntoViewIfNeeded();

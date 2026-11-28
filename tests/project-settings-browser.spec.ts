@@ -262,6 +262,43 @@ for (const width of [1440, 390]) test(`原文召回在 ${width}px 独立配置�
   expect((await (await page.request.get(`/api/projects/${project.id}/settings`)).json()).overrides.tasks).toBeUndefined();
 });
 
+test('原文召回提示词可在作品中编排，预览跟随召回或正文模型的协议', async ({ page }) => {
+  const global = await (await page.request.get('/api/settings')).json() as Settings;
+  global.providers.push({ id: 'recall-preview', name: '召回预览', protocol: 'gemini', baseUrl: mockUrl });
+  global.recallProviderId = 'recall-preview';
+  expect((await page.request.put('/api/settings', { data: global })).ok()).toBeTruthy();
+  const { project, settings } = await openProjectSettings(page, '作品召回编排');
+  const prompts = settings.getByRole('button', { name: '提示词编排', exact: true });
+  const recall = settings.getByRole('tab', { name: '原文召回', exact: true });
+  await prompts.click();
+  await settings.getByRole('button', { name: '提示词编排单独设置', exact: true }).click();
+  await recall.click();
+  const framework = settings.getByLabel('搭配通用预设', { exact: true });
+  await expect(framework).toHaveValue('follow');
+  const protocol = settings.getByLabel('预览接口协议', { exact: true }).locator('option:checked');
+  await expect(protocol).toHaveText('跟随任务模型（Gemini）');
+  await framework.selectOption('general-neutral-v2');
+  const rules = settings.getByLabel('提示词块 1 内容', { exact: true });
+  await rules.fill(`${await rules.inputValue()}\n优先寻找船长的第一次出场。`);
+  await settings.getByText('完整请求结构 · 示例模型与参数', { exact: true }).click();
+  const wire = settings.getByLabel('完整提示词请求', { exact: true });
+  for (const part of ['systemInstruction', '优先寻找船长的第一次出场', '船长的来信', 'chapterKeys', 'emit_complete_text']) await expect(wire).toContainText(part);
+  await settings.getByRole('button', { name: '任务模型', exact: true }).click();
+  await recall.click();
+  await settings.getByRole('button', { name: '原文召回单独设置', exact: true }).click();
+  await settings.getByLabel('原文召回供应商', { exact: true }).selectOption('');
+  await settings.getByLabel('最多召回章节数', { exact: true }).fill('2');
+  await prompts.click(); await recall.click();
+  await expect(protocol).toHaveText('跟随任务模型（OpenAI Chat）');
+  await expect(settings.getByLabel('提示词编译预览', { exact: true })).toContainText('最多 2 章');
+  await settings.getByRole('button', { name: '保存设置', exact: true }).click();
+  await expect(settings.getByRole('status')).toContainText('作品设置已保存');
+  const stored = await (await page.request.get(`/api/projects/${project.id}/settings`)).json();
+  expect(stored.overrides.promptTemplates.presets.recall[0]).toMatchObject({ generalPresetId: 'general-neutral-v2' });
+  expect(stored.overrides.promptTemplates.presets.recall[0].blocks[0].content).toContain('优先寻找船长的第一次出场');
+  expect(stored.global.promptTemplates.presets.recall[0]).not.toHaveProperty('generalPresetId');
+});
+
 test('作品提示词覆盖参与完整预览，切换范围保护草稿且不修改全局预设', async ({ page }) => {
   const { project, settings } = await openProjectSettings(page, '作品提示词验收');
   await settings.getByRole('button', { name: '提示词编排', exact: true }).click();
