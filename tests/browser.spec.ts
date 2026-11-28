@@ -123,12 +123,12 @@ async function importNovel(page: Page) {
   await expect(page.locator('.chapter-list .chapter-item')).toHaveCount(2);
 }
 
-async function restoreToolbarStory(page: Page, title: string, premise = '') {
+async function restoreToolbarStory(page: Page, title: string, { premise = '', chapterTitles = ['起点', '长街'] }: { premise?: string; chapterTitles?: string[] } = {}) {
   const store = new Store(mkdtempSync(join(tmpdir(), 'novel-toolbar-browser-')));
   let backup: Buffer;
   try {
     const project = store.createProject({ title, premise });
-    for (const name of ['起点', '长街']) {
+    for (const name of chapterTitles) {
       const text = Array.from({ length: 90 }, (_, index) => `林舟沿着白石城的长街向前走，仔细观察沿途的门窗和路灯。他在路口停下，记住第${index + 1}处石墙上的纹路。`).join('\n\n');
       const saved = store.saveChapter(project.mainBranchId, { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, title: name, text });
       store.applyExtraction(project.mainBranchId, saved.branch.revisionId, saved.state.chapters.at(-1)!.id, { summary: '林舟沿着长街调查。', entities: [], relations: [], foreshadows: [] }, true);
@@ -282,6 +282,87 @@ test('顶部继续创作在手机和桌面始终可见，阅读视图直接续�
     expect(after.state.chapters.slice(0, 2).map((chapter: { id: string }) => chapter.id)).toEqual(before.state.chapters.map((chapter: { id: string }) => chapter.id));
     expect(after.state.chapters).toHaveLength(3); expect(generationRequests).toBe(1);
   } finally { await page.request.put('/api/settings', { data: previous }); }
+});
+
+test.describe('手机章节翻页', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test('工具栏和章末都能按目录翻页，往返保留阅读位置', async ({ page }, testInfo) => {
+    const project = await restoreToolbarStory(page, 'E2E 手机章节翻页', { chapterTitles: ['起点', '长街', '灯塔'] });
+    await page.goto('/');
+    await page.getByRole('button', { name: `打开作品 ${project.title}`, exact: true }).tap();
+    const reader = page.locator('.manuscript-wrap');
+    const heading = reader.getByRole('heading', { level: 1 });
+    const toolbar = page.locator('.editor-toolbar');
+    const previous = toolbar.getByRole('button', { name: '上一章', exact: true });
+    const next = toolbar.getByRole('button', { name: '下一章', exact: true });
+    const endNext = reader.getByRole('button', { name: '下一章', exact: true });
+    await expect(heading).toHaveText('灯塔');
+    await expect(next).toBeDisabled();
+    await expect(endNext).toBeDisabled();
+    await previous.tap();
+    await expect(heading).toHaveText('长街');
+    await expect(previous).toBeEnabled();
+    await expect(next).toBeEnabled();
+    await expect(page.locator('.chapter-item.selected')).toContainText('长街');
+
+    await page.setViewportSize({ width: 320, height: 740 });
+    for (const button of [previous, next]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      const bounds = (await button.boundingBox())!;
+      expect(Math.min(bounds.width, bounds.height)).toBeGreaterThanOrEqual(44);
+    }
+    await page.screenshot({ path: testInfo.outputPath('chapter-navigation-mobile-toolbar.png'), animations: 'disabled' });
+    await reader.evaluate(element => { element.scrollTop = 500; });
+    await expect.poll(() => reader.evaluate(element => element.scrollTop)).toBe(500);
+    await previous.tap();
+    await expect(heading).toHaveText('起点');
+    await expect(heading).toBeInViewport();
+    await expect(previous).toBeDisabled();
+    await expect(reader.getByRole('button', { name: '上一章', exact: true })).toBeDisabled();
+
+    await page.mouse.move(160, 520);
+    await page.mouse.wheel(0, 600);
+    await expect(page.locator('.workspace-toolbars')).toBeHidden();
+    await endNext.scrollIntoViewIfNeeded();
+    await expect(endNext).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.workspace-toolbars')).toBeHidden();
+    await page.screenshot({ path: testInfo.outputPath('chapter-navigation-mobile-end.png'), animations: 'disabled' });
+    await endNext.tap();
+    await expect(heading).toHaveText('长街');
+    await expect.poll(() => reader.evaluate(element => element.scrollTop)).toBe(500);
+    await next.tap();
+    await expect(heading).toHaveText('灯塔');
+    await expect(page.locator('.chapter-sidebar')).not.toBeInViewport();
+  });
+});
+
+test('桌面章节翻页沿用草稿确认，并遵守当前故事线的首末章', async ({ page }) => {
+  const project = await restoreToolbarStory(page, 'E2E 桌面章节翻页');
+  await page.goto('/');
+  await page.getByRole('button', { name: `打开作品 ${project.title}`, exact: true }).click();
+  const previous = page.locator('.editor-toolbar').getByRole('button', { name: '上一章', exact: true });
+  const heading = page.locator('.manuscript h1');
+  await expect(heading).toHaveText('长街');
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  const draft = page.getByLabel('章节正文', { exact: true });
+  await draft.fill('未保存的修改');
+  page.once('dialog', dialog => dialog.dismiss());
+  await previous.click();
+  await expect(draft).toHaveValue('未保存的修改');
+  page.once('dialog', dialog => dialog.accept());
+  await previous.click();
+  await expect(heading).toHaveText('起点');
+  await page.getByRole('button', { name: '从此章节分支', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '建立故事线', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.chapter-item')).toHaveCount(1);
+  for (const controls of [page.locator('.editor-toolbar'), page.locator('.manuscript')]) {
+    await expect(controls.getByRole('button', { name: '上一章', exact: true })).toBeDisabled();
+    await expect(controls.getByRole('button', { name: '下一章', exact: true })).toBeDisabled();
+  }
+  await page.getByRole('button', { name: '新建章节', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: '章节翻页' })).toHaveCount(0);
 });
 
 test('手机阅读工具栏随滚动收起，停下轻点中部展开，滑动和选字不误触', async ({ page, browser }, testInfo) => {
@@ -3935,11 +4016,14 @@ test('切章保持完整当前资料，阅读开关不改变搜索、地图和�
 
 test('视图和章节往返复用正文与完整资料，保留滚动且空闲轮询不重绘', async ({ page }, testInfo) => {
   const project = await restoreToolbarStory(page, 'E2E 章节与视图缓存');
+  const branchPath = `/api/branches/${project.mainBranchId}`;
+  // The /materials subroute loads the chapter-end snapshot separately from the prose.
+  const chapterBodyPath = new RegExp(`^${branchPath}/chapters/[^/]+$`);
   const chapterRequests = new Map<string, number>(); const materialRequests = new Map<string, number>();
   page.on('request', request => {
     if (request.method() !== 'GET') return; const url = new URL(request.url());
-    if (url.pathname.startsWith(`/api/branches/${project.mainBranchId}/chapters/`)) chapterRequests.set(url.pathname, (chapterRequests.get(url.pathname) ?? 0) + 1);
-    if (url.pathname === `/api/branches/${project.mainBranchId}`) materialRequests.set(url.search, (materialRequests.get(url.search) ?? 0) + 1);
+    if (chapterBodyPath.test(url.pathname)) chapterRequests.set(url.pathname, (chapterRequests.get(url.pathname) ?? 0) + 1);
+    if (url.pathname === branchPath) materialRequests.set(url.search, (materialRequests.get(url.search) ?? 0) + 1);
   });
   await page.goto('/'); await page.getByRole('button', { name: `打开作品 ${project.title}`, exact: true }).click();
   await expect(page.locator('.manuscript h1')).toHaveText('长街');
@@ -3957,9 +4041,11 @@ test('视图和章节往返复用正文与完整资料，保留滚动且空闲�
   await tab(page, '地点关系'); await tab(page, '正文');
   expect(await page.locator('.manuscript').evaluate(element => element === (window as any).__cachedManuscript)).toBe(true);
   await expect.poll(() => page.locator('.manuscript-wrap').evaluate(element => element.scrollTop)).toBe(500);
-  await page.locator('.chapter-item').filter({ hasText: '起点' }).click(); await expect(page.locator('.manuscript h1')).toHaveText('起点');
+  await page.locator('.editor-toolbar').getByRole('button', { name: '上一章', exact: true }).click();
+  await expect(page.locator('.manuscript h1')).toHaveText('起点');
   await expect.poll(() => page.locator('.manuscript-wrap').evaluate(element => element.scrollTop)).toBe(0);
-  await page.locator('.chapter-item').filter({ hasText: '长街' }).click(); await expect(page.locator('.manuscript h1')).toHaveText('长街');
+  await page.locator('.editor-toolbar').getByRole('button', { name: '下一章', exact: true }).click();
+  await expect(page.locator('.manuscript h1')).toHaveText('长街');
   await expect.poll(() => page.locator('.manuscript-wrap').evaluate(element => element.scrollTop)).toBe(500);
   await page.evaluate(() => {
     (window as any).__proseMutations = 0;
@@ -4203,7 +4289,7 @@ for (const width of [1440, 390]) test(`正文剧情插画与章节资料浮窗 $
 for (const width of [1440, 390]) test(`小说设定在有章节后可查看修改并持久保存 ${width}px`, async ({ page }, testInfo) => {
   const initial = '林舟在白石城调查旧灯，故事以他的调查展开。';
   const updated = '林舟是一名失去记忆的旅人，白石城的旧灯能映出过去。\n故事以找回记忆展开。';
-  const project = await restoreToolbarStory(page, `E2E 小说设定 ${width}`, initial);
+  const project = await restoreToolbarStory(page, `E2E 小说设定 ${width}`, { premise: initial });
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   await page.goto('/'); await page.getByRole('button', { name: `打开作品 ${project.title}`, exact: true }).click();
   await expect(page.locator('.manuscript h1')).toHaveText('长街');

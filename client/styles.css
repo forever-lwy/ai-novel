@@ -539,6 +539,12 @@
 .chapter-actions-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border-radius: 6px; background: transparent; text-align: left; }
 .chapter-actions-menu button:hover { background: var(--surface-hover); }
 .chapter-end-actions { display: flex; justify-content: center; margin-top: 24px; }
+.chapter-navigation { display: flex; gap: 8px; }
+.manuscript > .chapter-navigation { margin-top: 16px; }
+.manuscript > .chapter-navigation .button { flex: 1; min-height: 44px; }
+@media (max-width: 760px) {
+  .chapter-navigation .button { min-height: 44px; font-size: calc(12px * var(--ui-scale, 1)); }
+}
 .branch-selector > .row.wrap { gap: 10px 15px; }
 
 .branch-selector { flex-shrink: 0; }
