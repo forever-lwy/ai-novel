@@ -8,6 +8,11 @@ const object = (value: unknown): value is Json => Boolean(value) && typeof value
 const objects = (value: unknown): Json[] => Array.isArray(value) ? value.filter(object) : [];
 const count = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.ceil(value) : 0;
 
+function responsesProse(output: unknown): string {
+  return objects(output).flatMap(item => objects(item.content))
+    .filter(part => part.type === 'output_text' && typeof part.text === 'string').map(part => part.text).join('\n');
+}
+
 function event(block: string, complete: boolean): Event {
   let name = ''; const data: string[] = [];
   for (const line of block.split(/\r\n|\r|\n/)) {
@@ -58,7 +63,7 @@ export function createStreamTextEmitter(protocol: ProviderProtocol, emit: (text:
   let pending = '';
   const toolParts = new Map<string, { name: string; raw: string; sent: string }>();
   const geminiCalls = new GeminiFunctionStream();
-  let plain = ''; let sent = '';
+  let plain = ''; let sent = ''; let responseProse = '';
   const publish = () => {
     const candidates = [plain, ...[...toolParts.values()].filter(part => part.name === carrierName).map(part => part.sent)];
     const best = candidates.reduce((longest, value) => value.length > longest.length ? value : longest, '');
@@ -116,6 +121,11 @@ export function createStreamTextEmitter(protocol: ProviderProtocol, emit: (text:
         if (typeof choice?.delta?.content === 'string') text = choice.delta.content;
       } else if (protocol === 'openai-responses') {
         if (name === 'response.output_text.delta' && typeof data.delta === 'string') text = data.delta;
+        if (name === 'response.completed' || name === 'response.incomplete') {
+          const finalText = responsesProse(data.response?.output);
+          if (finalText.startsWith(responseProse)) text = finalText.slice(responseProse.length);
+        }
+        responseProse += text;
       } else if (protocol === 'gemini') {
         const candidate = objects(data.candidates).find(value => value.index === undefined || value.index === 0);
         text = objects(candidate?.content?.parts).filter(part => !part.thought && typeof part.text === 'string').map(part => part.text).join('');
@@ -348,7 +358,7 @@ export function parseModelStream(protocol: ProviderProtocol, raw: string): { dat
   let data: Json;
   if (protocol === 'openai-chat') data = { choices: [{ message: { content: text, ...(chatReasoning ? { reasoning_content: chatReasoning } : {}), ...(chatCalls.size ? { tool_calls: [...chatCalls.entries()].sort((a, b) => a[0] - b[0]).map(value => value[1]) } : {}), ...(blocked ? { refusal: true } : {}) }, finish_reason: finish }], usage: { prompt_tokens: input, completion_tokens: output } };
   else if (protocol === 'openai-responses') {
-    const finalText = objects(finalResponse?.output).flatMap(value => objects(value.content)).filter(value => value.type === 'output_text' && typeof value.text === 'string').map(value => value.text).join('\n');
+    const finalText = responsesProse(finalResponse?.output);
     const items = objects(finalResponse?.output).length ? objects(finalResponse?.output) : [...responseItems.entries()].sort((a, b) => a[0] - b[0]).map(value => value[1]);
     const otherItems = items.filter(value => value.type !== 'message');
     const responseOutput = finalText ? items : [...otherItems, ...(text || blocked ? [{ type: 'message', content: [{ type: 'output_text', text }, ...(blocked ? [{ type: 'refusal' }] : [])] }] : [])];

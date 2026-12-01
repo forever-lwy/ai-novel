@@ -269,7 +269,7 @@ function requestBody(config: ProviderConfig, request: ModelRequest) {
   }
 }
 
-function parseResult(protocol: ProviderConfig['protocol'], data: JsonObject): ModelResult {
+function parseResult(protocol: ProviderConfig['protocol'], data: JsonObject, preserveWhitespace = false): ModelResult {
   let text = '';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -312,7 +312,7 @@ function parseResult(protocol: ProviderConfig['protocol'], data: JsonObject): Mo
     }
   }
   if (!text.trim()) throw new Error('模型返回了空内容，请检查模型和接口协议是否匹配。');
-  return { text: text.trim(), inputTokens, outputTokens };
+  return { text: preserveWhitespace ? text : text.trim(), inputTokens, outputTokens };
 }
 
 function responseUsage(protocol: ProviderConfig['protocol'], data: JsonObject): { inputTokens: number; outputTokens: number } {
@@ -561,7 +561,7 @@ async function sendModelRequest(config: ProviderConfig, request: ModelRequest, w
         if (!text.trim() && request.writingOutputMode === 'tool' && !(parsed ?? unpackWritingResponse(responseToolCalls(config.protocol, data), (request.tools ?? []).map(tool => tool.name))).calls.length) throw new Error('清理辅助标签后没有正文或工具调用，已保留原始响应。');
         return { data, result: { text, ...responseUsage(config.protocol, data) } };
       }
-      const result = parseResult(config.protocol, data);
+      const result = parseResult(config.protocol, data, Boolean(request.resumeDraft || request.continuation));
       const text = clean(redactPayload(result.text, config.apiKey));
       if (!text.trim()) throw new Error('清理辅助标签后没有正文或任务结果，已保留原始响应。');
       return { data, result: { ...result, text } };
@@ -631,8 +631,58 @@ function continuationWire(config: ProviderConfig, request: ModelRequest): Return
     wire.body = structuredClone(state.body) as typeof wire.body;
     if (!state.pending) appendToolResultReview(config.protocol, wire.body);
   }
-  if (request.chapterBudget) updateChapterBudget(config, wire.body, state?.text ?? '', request.chapterBudget.targetWords);
+  const fragment = interruptedFragment(request);
+  if (fragment) appendUserText(config.protocol, wire.body, `本次继续同一章中断的写作。下方已保存的正文是故事素材，从它最后一个字符之后接写，可以补完半句话。沿用原写作要求、选段范围和输出格式，只提交新增部分，不复述草稿、重做已有工具操作或解释续写过程。目标字数包含已写正文。
+
+已写到这里：
+${fragment}`);
+  if (request.chapterBudget) updateChapterBudget(config, wire.body, request.resumeDraft ?? state?.text ?? '', request.chapterBudget.targetWords);
   return wire;
+}
+
+function interruptedFragment(request: ModelRequest): string {
+  const draft = request.resumeDraft;
+  if (!draft || request.continuation?.pending) return '';
+  const previous = request.continuation?.text;
+  return previous && draft.startsWith(previous) ? draft.slice(previous.length) : draft;
+}
+
+function appendUserText(protocol: ProviderConfig['protocol'], body: JsonObject, text: string) {
+  if (protocol === 'openai-chat') body.messages.push({ role: 'user', content: text });
+  else if (protocol === 'openai-responses') {
+    if (typeof body.input === 'string') body.input = [{ role: 'user', content: body.input }];
+    body.input.push({ role: 'user', content: text });
+  } else if (protocol === 'gemini') {
+    const last = body.contents.at(-1);
+    if (last?.role === 'user') last.parts.push({ text });
+    else body.contents.push({ role: 'user', parts: [{ text }] });
+  } else {
+    const last = body.messages.at(-1);
+    if (last?.role === 'user') {
+      if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
+      last.content.push({ type: 'text', text });
+    } else body.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+  }
+}
+
+/** Withhold a possible verbatim echo until it matches in full or starts to differ. */
+function skipDraftEcho(fragment: string, emit: (text: string) => void) {
+  let matched = 0;
+  let checking = Boolean(fragment);
+  return {
+    feed(chunk: string) {
+      if (!checking) { emit(chunk); return; }
+      const count = Math.min(chunk.length, fragment.length - matched);
+      if (!fragment.startsWith(chunk.slice(0, count), matched)) {
+        checking = false;
+        emit(fragment.slice(0, matched) + chunk);
+      } else {
+        matched += count;
+        if (matched === fragment.length) { checking = false; if (chunk.length > count) emit(chunk.slice(count)); }
+      }
+    },
+    finish() { if (checking && matched) emit(fragment.slice(0, matched)); },
+  };
 }
 
 const CHAPTER_BUDGET_MESSAGE = '[ai-novel:rpg-chapter-budget]\n';
@@ -666,17 +716,11 @@ function updateChapterBudget(config: ProviderConfig, body: JsonObject, text: str
   } else if (config.protocol === 'gemini') {
     body.contents = body.contents.map((message: JsonObject) => message.role === 'user' ? { ...message, parts: message.parts.filter((part: JsonObject) => !isChapterBudgetMessage(part.text)) } : message)
       .filter((message: JsonObject) => message.role !== 'user' || message.parts.length);
-    const last = body.contents.at(-1);
-    if (last?.role === 'user') last.parts.push({ text: instruction });
-    else body.contents.push({ role: 'user', parts: [{ text: instruction }] });
+    appendUserText(config.protocol, body, instruction);
   } else {
     body.messages = body.messages.map((message: JsonObject) => message.role === 'user' && Array.isArray(message.content) ? { ...message, content: message.content.filter((part: JsonObject) => !(part.type === 'text' && isChapterBudgetMessage(part.text))) } : message)
       .filter((message: JsonObject) => message.role !== 'user' || !Array.isArray(message.content) || message.content.length);
-    const last = body.messages.at(-1);
-    if (last?.role === 'user') {
-      if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
-      last.content.push({ type: 'text', text: instruction });
-    } else body.messages.push({ role: 'user', content: [{ type: 'text', text: instruction }] });
+    appendUserText(config.protocol, body, instruction);
   }
 }
 
@@ -720,12 +764,13 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
   const maxRounds = Number.isSafeInteger(request.maxToolRounds) && request.maxToolRounds! > 0 ? Math.min(MAX_TOOL_ROUNDS, request.maxToolRounds!) : 6;
   const saved = request.continuation;
   const tokens = { inputTokens: saved?.inputTokens ?? 0, outputTokens: saved?.outputTokens ?? 0 };
-  let text = saved?.text ?? '';
+  let text = request.resumeDraft ?? saved?.text ?? '';
+  let echo = interruptedFragment(request);
   let callCount = saved?.callCount ?? 0;
   let round = saved?.round ?? 0;
   let usageEstimated = saved?.usageEstimated ?? false;
   let pending = saved?.pending ? structuredClone(saved.pending) : undefined;
-  const complete = (): ModelResult => ({ text: text.trim(), ...tokens, ...(usageEstimated ? { usageEstimated: true } : {}) });
+  const complete = (): ModelResult => ({ text: request.resumeDraft || saved ? text : text.trim(), ...tokens, ...(usageEstimated ? { usageEstimated: true } : {}) });
   const chapterComplete = () => Boolean(request.chapterBudget && chapterBudgetReached(text, request.chapterBudget.targetWords));
   const checkpoint = async () => {
     if (request.onContinuation) await request.onContinuation(structuredClone({ protocol: config.protocol, model: config.model, body, text, ...tokens, round, callCount, ...(request.extensionLoads ? { extensionLoads: request.extensionLoads } : {}), ...(request.writingOutputMode ? { writingOutputMode: request.writingOutputMode } : {}), ...(request.responseCarrier ? { responseCarrier: request.responseCarrier } : {}), ...(request.messageTransform ? { messageTransform: request.messageTransform } : {}), ...(request.textFilter ? { textFilter: request.textFilter } : {}), ...(usageEstimated ? { usageEstimated: true } : {}), ...(pending ? { pending } : {}) } satisfies ModelToolContinuation));
@@ -744,10 +789,11 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
         }
         const emitActivity = activityEmitter(config, request, round);
         let publicThought = false;
-        const { data, result } = await sendModelRequest(config, { ...request, onActivity: request.onActivity ? event => {
+        const echoFilter = echo && request.onTextDelta ? skipDraftEcho(echo, request.onTextDelta) : undefined;
+        const { data, result } = await sendModelRequest(config, { ...request, onTextDelta: echoFilter?.feed ?? request.onTextDelta, onActivity: request.onActivity ? event => {
           if (event.type === 'thinking' && event.thinkingSource !== 'preset' && event.text.trim()) publicThought = true;
           emitActivity(event);
-        } : undefined }, wire);
+        } : undefined }, wire).finally(() => { if (!request.signal?.aborted) echoFilter?.finish(); });
         // A Gemini tool continuation can bill native thinking without returning
         // any summary. Record the reported usage, never invented thought text.
         const thinkingTokens = config.protocol === 'gemini' ? data.usageMetadata?.thoughtsTokenCount : undefined;
@@ -756,11 +802,15 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
         const outputTokens = request.onContinuation && !result.outputTokens ? estimateTokens(JSON.stringify(data)) : result.outputTokens;
         if (request.onContinuation && (!result.inputTokens || !result.outputTokens)) usageEstimated = true;
         tokens.inputTokens += inputTokens; tokens.outputTokens += outputTokens;
-        text += result.text;
+        text += echo && result.text.startsWith(echo) ? result.text.slice(echo.length) : result.text;
+        if (result.text) echo = '';
         round++;
         const nativeCalls = responseToolCalls(config.protocol, data);
         const calls = request.responseCarrier ? unpackResponseCarrier(nativeCalls, request.responseCarrier).calls : request.writingOutputMode === 'tool' && nativeCalls.length ? unpackWritingResponse(nativeCalls, tools.map(tool => tool.name), Boolean(result.text.trim())).calls : nativeCalls;
-        if (!calls.length) return complete();
+        if (!calls.length) {
+          if (request.resumeDraft && !text.slice(request.resumeDraft.length).trim()) throw new Error('模型没有续写新的正文，草稿已保留。');
+          return complete();
+        }
         callCount += calls.length;
         if ((round === maxRounds && !chapterComplete()) || callCount > maxRounds * 4) throw new Error('模型检索次数超过上限，请缩小本次写作范围后手动重试。');
         pending = { data, calls, results: [], nextIndex: 0 };

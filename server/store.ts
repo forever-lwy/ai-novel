@@ -151,7 +151,7 @@ export class Store {
   close() { this.db.close(); }
   listWritingActivities(jobId: string): WritingActivity[] { return this.db.prepare('SELECT data FROM job_writing_activities WHERE job_id=? ORDER BY rowid').all(jobId).map(row => parse<WritingActivity>(row.data)); }
   clearWritingActivities(jobId: string) { this.db.prepare('DELETE FROM job_writing_activities WHERE job_id=?').run(jobId); }
-  recordWritingActivity(jobId: string, event: ModelActivityEvent, redact?: (text: string) => string): WritingActivity | undefined {
+  recordWritingActivity(jobId: string, event: ModelActivityEvent, redact?: (text: string) => string, attemptStart = 0): WritingActivity | undefined {
     const row = this.db.prepare('SELECT data FROM job_writing_activities WHERE job_id=? AND activity_id=?').get(jobId, event.id);
     const previous = row ? parse<WritingActivity>(row.data) : undefined; let activity: WritingActivity;
     if (event.type === 'thinking') activity = { id: event.id, kind: 'thinking', text: (previous?.text ?? '') + event.text, ...(event.thinkingSource ? { thinkingSource: event.thinkingSource } : {}), status: 'running' };
@@ -168,8 +168,8 @@ export class Store {
       // Usage arrives at the end of the response; anchor it before this round's
       // prose, beside the tool results that started it. Unknown old cursors stay old.
       const lastTool = event.afterTools ? this.listWritingActivities(jobId).reverse().find(value => value.kind === 'tool') : undefined;
-      if (!event.afterTools) activity.proseOffset = 0;
-      else if (lastTool?.proseOffset !== undefined) activity.proseOffset = lastTool.proseOffset;
+      if (!event.afterTools) activity.proseOffset = attemptStart;
+      else if (lastTool?.proseOffset !== undefined) activity.proseOffset = Math.max(attemptStart, lastTool.proseOffset);
     }
     else {
       const draft = this.db.prepare('SELECT text FROM job_writing_drafts WHERE job_id=?').get(jobId);

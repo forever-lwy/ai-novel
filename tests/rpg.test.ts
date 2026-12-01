@@ -257,7 +257,7 @@ describe('durable RPG story choices', () => {
     expect(job(engine, queued.id)).toMatchObject({ inputTokens: 20, outputTokens: 10 });
   });
 
-  it('requires an explicit retry after a failed continuation and preserves each attempt charge without duplicating partial prose', async () => {
+  it.each(['resume', 'retry'] as const)('handles explicit %s after a failed RPG turn and counts each charge once', async action => {
     const service = await upstream((_body, reply, index) => {
       if (!index) response(reply, '你站在岔路口。', [{ id: 'decide', name: 'ask_user', args: { question: '去哪里？', options } }]);
       else if (index === 1) {
@@ -268,13 +268,44 @@ describe('durable RPG story choices', () => {
     const store = makeStore(), engine = engineFor(store, settings(service.url)), project = store.createProject({ title: '显式重试' });
     const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '', rpg: originalSetup() });
     const waiting = await paused(engine, queued.id); engine.choose(queued.id, { choiceId: waiting.pendingChoice!.id, optionId: 'bridge' });
-    expect((await completed(engine, queued.id)).status).toBe('failed'); expect(service.bodies).toHaveLength(2);
+    expect(await completed(engine, queued.id)).toMatchObject({ status: 'failed', canResumeDraft: true }); expect(service.bodies).toHaveLength(2);
     expect(job(engine, queued.id)).toMatchObject({ inputTokens: 18, outputTokens: 9 });
     expect(engine.writingSnapshot(queued.id).text).toContain('失败请求的半句话');
-    engine.action(queued.id, 'retry'); expect((await completed(engine, queued.id)).status).toBe('completed');
+    engine.action(queued.id, action); expect((await completed(engine, queued.id)).status).toBe('completed');
     expect(service.bodies).toHaveLength(3); expect(job(engine, queued.id)).toMatchObject({ inputTokens: 28, outputTokens: 14 });
-    expect(store.exportText(queued.branchId)).toContain('你站在岔路口。你走到桥头。'); expect(store.exportText(queued.branchId)).not.toContain('失败请求的半句话');
+    const fragment = action === 'resume' ? '失败请求的半句话。' : '';
+    expect(engine.writingSnapshot(queued.id).text).toBe('你站在岔路口。' + fragment + '你走到桥头。');
+    expect(store.exportText(queued.branchId)).toContain(engine.writingSnapshot(queued.id).text);
+    const messages = service.bodies[2].messages;
+    expect(messages.filter((message: { role: string }) => message.role === 'tool')).toHaveLength(1);
+    expect(JSON.stringify(messages).includes('失败请求的半句话。')).toBe(action === 'resume');
     expect(engine.listOutputs(queued.id).some(output => engine.outputDetail(queued.id, output.id).output.normalizedText?.includes('失败请求的半句话'))).toBe(true);
+  });
+
+  it('keeps prose delivered only in Responses terminal frames and restores an older partial RPG draft before continuing', async () => {
+    const opening = '你站在岔路口。', fragment = '桥头出现了', ending = '一盏灯。';
+    const service = await upstream((_body, reply, index) => {
+      const output: unknown[] = [{ type: 'message', content: [{ type: 'output_text', text: [opening, fragment, ending][index] }] }];
+      if (!index) output.push({ type: 'function_call', call_id: 'choice', name: 'ask_user', arguments: JSON.stringify({ question: '去哪里？', options }) });
+      const status = index === 1 ? 'incomplete' : 'completed';
+      reply.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (index === 1) reply.write('data: {"type":"response.output_text.delta","delta":"桥头"}\n\n');
+      reply.end(`data: ${JSON.stringify({ type: 'response.' + status, response: { status, output, usage: { input_tokens: 10, output_tokens: 3 } } })}\n\n`);
+    });
+    const config = settings(service.url); config.providers[0].protocol = 'openai-responses';
+    const store = makeStore(), engine = engineFor(store, config), project = store.createProject({ title: '恢复体验草稿' });
+    const writing = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', title: '桥头', instruction: '', rpg: originalSetup() });
+    const waiting = await paused(engine, writing.id);
+    expect(engine.writingSnapshot(writing.id).text).toBe(opening);
+    // Older instances could stream only part of a turn whose complete result is in the durable conversation.
+    store.db.prepare('UPDATE job_writing_drafts SET text=? WHERE job_id=?').run('你站在', writing.id);
+    engine.choose(writing.id, { choiceId: waiting.pendingChoice!.id, optionId: 'bridge' });
+    expect(await completed(engine, writing.id)).toMatchObject({ status: 'failed', canResumeDraft: true });
+    expect(engine.writingSnapshot(writing.id).text).toBe(opening + fragment);
+    engine.action(writing.id, 'resume');
+    expect((await completed(engine, writing.id)).status).toBe('completed');
+    expect(engine.writingSnapshot(writing.id).text).toBe(opening + fragment + ending);
+    expect(service.bodies).toHaveLength(3);
   });
 
   it('estimates omitted usage on each round and exposes the estimate flag after waiting and completion', async () => {

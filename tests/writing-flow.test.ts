@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../server/store.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { buildApp } from '../server/app.js';
 import { buildWritingContext } from '../server/writing-context.js';
-import { ModelOutputError } from '../server/providers.js';
+import { generateText, ModelOutputError } from '../server/providers.js';
+import { listenLocalServer } from './local-server.mjs';
 import { defaultTaskSettings } from '../shared/task-settings.js';
 import type { ExtractionResult, Job, ModelRequestSnapshot, Settings, WritingEvent } from '../shared/types.js';
 
@@ -209,6 +212,65 @@ describe('streaming prose, detached extraction and regeneration', () => {
     const recovered = replacement.listJobs(restored.id).find(value => value.kind === 'generate')!;
     expect(replacement.writingSnapshot(recovered.id)).toMatchObject({ text: '尚未完成的正文', job: { status: 'paused' } });
     expect(models.generateText).toHaveBeenCalledTimes(1);
+    vi.mocked(models.generateText).mockImplementationOnce(async (_provider, request) => {
+      expect(request.resumeDraft).toBe('尚未完成的正文');
+      request.onTextDelta?.('终于写完。');
+      return { text: request.resumeDraft + '终于写完。', inputTokens: 10, outputTokens: 3 };
+    });
+    replacement.action(recovered.id, 'resume');
+    expect((await terminal(replacement, recovered.id)).status).toBe('completed');
+    expect(replacement.writingSnapshot(recovered.id).text).toBe('尚未完成的正文终于写完。');
+    expect(replacement.writingSnapshot(writing.id)).toMatchObject({ text: '尚未完成的正文', job: { status: 'paused', canResumeDraft: true } });
+    ctx.store.saveChapter(writing.branchId, { baseRevisionId: writing.baseRevisionId, title: '另一版本', text: '作者已另写正文。' });
+    expect(() => replacement.action(writing.id, 'resume')).toThrow();
+    expect(replacement.writingSnapshot(writing.id).text).toBe('尚未完成的正文');
+    expect(models.generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it('continues a selected rewrite across two interruptions and saves its combined prose and activity positions once', async () => {
+    const portions = ['小船🛶上，风吹', '过水面。\n\n', '岸上传来脚步声。'];
+    const prompts: string[] = [];
+    const upstream = createServer(async (request, response) => {
+      const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const attempt = prompts.length; prompts.push(body.messages.map((message: { content: string }) => message.content).join('\n'));
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const frame = (delta: Record<string, string>, finish_reason: string | null = null) => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }], usage: { prompt_tokens: 10, completion_tokens: 4 } })}\n\n`);
+      frame({ reasoning_content: '检查人物位置。' }); frame({ content: portions[attempt] }); frame({}, attempt === 2 ? 'stop' : 'length');
+      response.end('data: [DONE]\n\n');
+    });
+    await listenLocalServer(upstream);
+    try {
+      const config = settings(); config.providers[0].baseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+      const models = mockModels(); models.generateText = generateText;
+      const ctx = harness(models, config);
+      const before = '序🌉。', replaced = '旧段落。', after = '收尾。';
+      const original = readyChapter(ctx.store, ctx.project.mainBranchId, before + replaced + after).state.chapters[0];
+      const writing = start(ctx, { mode: 'rewrite', chapterId: original.id, selection: { start: before.length, end: before.length + replaced.length } });
+      const snapshot = () => ctx.engine.writingSnapshot(writing.id);
+      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'failed', canResumeDraft: true });
+      expect(snapshot().text).toBe(portions[0]);
+      config.providers[0].contextTokens = 100;
+      ctx.engine.action(writing.id, 'resume');
+      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('上下文') });
+      expect(prompts).toHaveLength(1); expect(snapshot().text).toBe(portions[0]);
+      config.providers[0].contextTokens = 64000;
+      ctx.engine.action(writing.id, 'resume');
+      expect(() => ctx.engine.action(writing.id, 'resume')).toThrow();
+      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'failed', canResumeDraft: true });
+      expect(snapshot().text).toBe(portions[0] + portions[1]);
+      ctx.engine.action(writing.id, 'resume');
+      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'completed', inputTokens: 30, outputTokens: 12 });
+      expect(prompts).toHaveLength(3); expect(prompts[1]).toContain(portions[0]); expect(prompts[2]).toContain(portions[0] + portions[1]);
+      expect(prompts[2]).toContain(before + replaced + after);
+      const final = before + portions.join('') + after;
+      expect(snapshot().text).toBe(final); expect(ctx.store.chapter(writing.branchId, snapshot().chapterId!).text).toBe(final);
+      expect(ctx.store.chapter(ctx.project.mainBranchId, original.id).text).toBe(before + replaced + after);
+      expect(ctx.engine.listWritingActivities(writing.id).map(activity => activity.proseOffset)).toEqual([before.length, before.length + portions[0].length, before.length + portions[0].length + portions[1].length]);
+      expect(ctx.engine.listJobs().filter(job => job.kind === 'extract' && job.branchId === writing.branchId)).toHaveLength(1);
+    } finally {
+      upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
   });
 
   it('fails a full mandatory context before requesting a model instead of silently dropping recent prose', async () => {

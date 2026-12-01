@@ -1182,6 +1182,37 @@ test('作者实时查看公开思考与工具过程，默认折叠且正文独�
   } finally { await page.request.put('/api/settings', { data: originalSettings }); }
 });
 
+test('刷新后从任务页继续中断的正文，已收到的段落与续写一起保存', async ({ page }) => {
+  const previous = await (await page.request.get('/api/settings')).json();
+  const model = 'e2e-resume-draft';
+  try {
+    expect((await page.request.put('/api/settings', { data: {
+      ...previous, providers: [{ id: model, name: '本地续写验收', protocol: 'openai-chat', baseUrl: mockUrl }],
+      writingProviderId: model, writingModel: model, extractionProviderId: model, extractionModel: 'e2e-fixture',
+    } })).ok()).toBeTruthy();
+    const title = 'E2E 中断后继续';
+    await createProject(page, title);
+    await page.getByRole('button', { name: '开始创作', exact: true }).click();
+    const modal = page.getByRole('dialog'); await modal.getByLabel('章节标题（可选）', { exact: true }).fill('未完的来信');
+    await modal.getByRole('button', { name: '开始生成', exact: true }).click();
+    const controls = page.getByRole('region', { name: '生成控制' });
+    await expect(controls.getByRole('button', { name: '继续生成', exact: true })).toBeEnabled();
+    await page.reload(); await page.getByRole('button', { name: `打开作品 ${title}`, exact: true }).click();
+    await expect.poll(() => visibleProse(page)).toContain('INLINE_CONTROL_ATTEMPT_1');
+    await tab(page, '任务');
+    const writing = page.locator('.job-card').filter({ has: page.locator('.status-pill.failed') });
+    await expect(writing.getByRole('button', { name: '从头重新生成' })).toBeVisible();
+    await writing.getByRole('button', { name: '继续生成', exact: true }).click();
+    await completedJobs(page, 2);
+    await tab(page, '正文'); await expect(page.locator('.manuscript h1')).toHaveText('未完的来信');
+    const prose = await visibleProse(page);
+    expect(prose.match(/INLINE_CONTROL_ATTEMPT_[12]/g)).toEqual(['INLINE_CONTROL_ATTEMPT_1', 'INLINE_CONTROL_ATTEMPT_2']);
+    expect(prose).toContain('他继续等待新的线索。');
+    const stats = await (await page.request.get(mockUrl.slice(0, -3) + '/__e2e/stats')).json();
+    expect(stats.modelRequestsByModel[model]).toBe(2);
+  } finally { await page.request.put('/api/settings', { data: previous }); }
+});
+
 test('正文生成界面直接重试、只重连断流、暂停继续及停止，收到的草稿始终可下载', async ({ page }, testInfo) => {
   const previous = await (await page.request.get('/api/settings')).json(); const providerId = 'e2e-inline-controls-provider';
   try {
@@ -1196,7 +1227,8 @@ test('正文生成界面直接重试、只重连断流、暂停继续及停止�
     await page.getByRole('button', { name: '开始创作', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: '开始生成', exact: true }).click();
     const job = await (await submitted).json(); const controls = page.getByRole('region', { name: '生成控制', exact: true });
-    await expect(controls.getByRole('button', { name: '重试生成', exact: true })).toBeVisible();
+    await expect(controls.getByRole('button', { name: '从头重新生成', exact: true })).toBeVisible();
+    await expect(controls.getByRole('button', { name: '继续生成', exact: true })).toBeEnabled();
     await expect(controls.getByRole('alert')).toBeVisible(); await expect(controls).toContainText('可能再次计费');
     await expect(controls.getByRole('button', { name: '停止生成', exact: true })).toBeEnabled();
     await expect.poll(() => visibleProse(page)).toContain('INLINE_CONTROL_ATTEMPT_1');
@@ -1207,13 +1239,13 @@ test('正文生成界面直接重试、只重连断流、暂停继续及停止�
     const retryRoute = `**/api/jobs/${job.id}/retry?view=author`;
     await page.route(retryRoute, async route => { retryReached(); await retryGate; await route.fulfill({ status: 503, json: { error: '本地延迟重试验收' } }); });
     try {
-      await controls.getByRole('button', { name: '重试生成', exact: true }).click(); await retryEntered;
+      await controls.getByRole('button', { name: '从头重新生成', exact: true }).click(); await retryEntered;
       await page.getByRole('button', { name: '阅读视图', exact: true }).click();
       const rejected = page.waitForResponse(response => new URL(response.url()).pathname === `/api/jobs/${job.id}/retry`);
       releaseRetry(); await (await rejected).finished();
       await showGenerationProcess(page); await tab(page, '任务');
       await page.locator('.job-card').filter({ has: page.locator('.status-pill.failed') }).getByRole('button', { name: '查看生成过程与正文', exact: true }).click();
-      await expect(controls.getByRole('button', { name: '重试生成', exact: true })).toBeEnabled();
+      await expect(controls.getByRole('button', { name: '从头重新生成', exact: true })).toBeEnabled();
     } finally { releaseRetry(); await page.unroute(retryRoute); }
     const eventsRoute = `**/api/jobs/${job.id}/events?view=author`;
     await page.route(eventsRoute, async route => {
@@ -1221,9 +1253,9 @@ test('正文生成界面直接重试、只重连断流、暂停继续及停止�
       const current = (await (await page.request.get(`/api/jobs?projectId=${job.projectId}&view=author`)).json()).find((value: any) => value.id === job.id);
       await route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'snapshot', text: '', title: current.title || '新章节', job: current, activities: [] })}\n\n` });
     });
-    await controls.getByRole('button', { name: '重试生成', exact: true }).click();
+    await controls.getByRole('button', { name: '从头重新生成', exact: true }).click();
     await expect(page.getByRole('button', { name: '重新连接', exact: true })).toBeVisible();
-    await expect(controls.getByRole('button', { name: '重试生成', exact: true })).toHaveCount(0);
+    await expect(controls.getByRole('button', { name: '从头重新生成', exact: true })).toHaveCount(0);
     const modelStats = async () => (await (await page.request.get(mockUrl.slice(0, -3) + '/__e2e/stats')).json()).modelRequestsByModel['e2e-inline-control'] || 0;
     await expect.poll(modelStats).toBe(2); expect(retryCalls).toBe(2);
     await page.getByRole('button', { name: '重新连接', exact: true }).click();
@@ -1237,11 +1269,14 @@ test('正文生成界面直接重试、只重连断流、暂停继续及停止�
     await page.screenshot({ path: testInfo.outputPath('inline-generation-controls-mobile.png'), animations: 'disabled' });
     await controls.getByRole('button', { name: '继续生成', exact: true }).click();
     await expect.poll(() => visibleProse(page)).toContain('INLINE_CONTROL_ATTEMPT_3');
+    expect(await visibleProse(page)).toContain('INLINE_CONTROL_ATTEMPT_2');
+    expect(await visibleProse(page)).not.toContain('INLINE_CONTROL_ATTEMPT_1');
     await controls.getByRole('button', { name: '停止生成', exact: true }).click();
     await expect(controls).toContainText('已停止生成'); await expect(controls.getByRole('button', { name: '继续生成', exact: true })).toHaveCount(0);
     await expect.poll(() => visibleProse(page)).toContain('INLINE_CONTROL_ATTEMPT_3');
     const download = page.waitForEvent('download'); await page.getByRole('button', { name: '下载当前正文 TXT', exact: true }).click();
-    expect(await readFile((await (await download).path())!, 'utf8')).toContain('INLINE_CONTROL_ATTEMPT_3');
+    const downloaded = await readFile((await (await download).path())!, 'utf8');
+    expect(downloaded).toContain('INLINE_CONTROL_ATTEMPT_2'); expect(downloaded).toContain('INLINE_CONTROL_ATTEMPT_3');
     expect(retryCalls).toBe(2); expect(await modelStats()).toBe(3);
     await expect(page.locator('.workspace-tabs > button.active')).toContainText('正文');
     await page.unroute(eventsRoute);
@@ -2720,13 +2755,15 @@ test('Gemini 工具参数流式开关保存与清除，正文在完整响应前�
     await page.goto('/'); await page.getByRole('button', { name: '设置', exact: true }).click();
     const settings = page.getByTestId('settings-page'); await settings.getByRole('button', { name: '任务模型', exact: true }).click();
     const writing = settings.getByRole('region', { name: '正文写作模型设置', exact: true }); await openModelParameters(writing);
-    const option = writing.getByLabel('Gemini 工具参数流式', { exact: true }); await expect(option).toHaveValue('');
-    for (const value of ['true', 'false', '', 'true']) {
+    const option = writing.getByLabel('Gemini 工具参数流式', { exact: true }); await expect(option).toHaveValue('true');
+    const initialProfiles = (await (await page.request.get('/api/settings')).json()).modelParameters;
+    const otherTasks = initialProfiles.filter((item: { role: string }) => item.role !== 'writing');
+    for (const value of ['false', '', 'true']) {
       await option.selectOption(value); await settings.getByRole('button', { name: '保存设置', exact: true }).click(); await expect(settings.getByRole('status')).toContainText('设置已保存');
       const saved = await (await page.request.get('/api/settings')).json();
       const profile = saved.modelParameters.find((item: any) => item.role === 'writing' && item.providerId === writerId);
       if (value) expect(profile.geminiStreamFunctionCallArguments).toBe(value === 'true'); else expect(profile).not.toHaveProperty('geminiStreamFunctionCallArguments');
-      expect(saved.modelParameters.filter((item: any) => item.role !== 'writing').every((item: any) => item.geminiStreamFunctionCallArguments === undefined)).toBe(true);
+      expect(saved.modelParameters.filter((item: { role: string }) => item.role !== 'writing')).toEqual(otherTasks);
     }
     for (const [width, name] of [[1440, 'desktop'], [390, 'mobile']] as const) {
       await page.setViewportSize({ width, height: 1000 }); await option.scrollIntoViewIfNeeded();

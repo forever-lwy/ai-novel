@@ -80,7 +80,7 @@ export class StoryEngine {
         delete job.payload.chapters; this.save(job); this.store.db.exec('COMMIT');
       } catch (e) { this.store.db.exec('ROLLBACK'); throw e; }
     }
-    for (const job of this.jobsInternal()) if (job.status === 'running' || job.status === 'completed' && typeof job.payload.pendingIllustrationChapterId === 'string') { job.status = 'paused'; job.message = '服务已重启；已保存整理进度，请手动继续'; this.save(job); }
+    for (const job of this.jobsInternal()) if (job.status === 'running' || job.status === 'completed' && typeof job.payload.pendingIllustrationChapterId === 'string') { job.status = 'paused'; job.message = '服务已重启，进度已保存，请手动继续'; this.save(job); }
     // Reconcile a crash between saving prose and associating its CGs locally;
     // any newly recovered paid placement request remains paused.
     for (const writing of this.jobsInternal()) if (writing.kind === 'generate' && writing.status === 'completed' && typeof writing.payload.pendingCGChapterId === 'string') {
@@ -246,7 +246,7 @@ export class StoryEngine {
       if (!received) saveResponse({ rawResponse: content(result), text: content(result), inputTokens: result.inputTokens, outputTokens: result.outputTokens });
       if (!output) throw new Error('模型输出未能保存');
       if (stage === 'writing') output = this.store.outputs.update(output.id, { normalizedText: this.redact(content(result)) });
-      this.charge(jobId, result, content(result), stage); this.live(jobId); return { result, output };
+      this.charge(jobId, result, request.resumeDraft ? content(result).slice(request.resumeDraft.length) : content(result), stage); this.live(jobId); return { result, output };
     } catch (error) {
       // Providers may wrap a failed persistence callback; retain the response charge and stop extraction retries.
       if (stage === 'extraction' && captureFailed) {
@@ -254,26 +254,56 @@ export class StoryEngine {
         if (error instanceof Error) this.nonRetryableExtractionErrors.add(error);
       }
       if (error instanceof ModelInteractionPause) { this.chargeRpgUsage(jobId, error); throw error; }
-      if (output) { if (stage === 'writing') { const draft = this.store.db.prepare('SELECT text FROM job_writing_drafts WHERE job_id=?').get(jobId); if (draft?.text) this.store.outputs.update(output.id, { normalizedText: this.redact(String(draft.text)) }); } this.failOutput(output, error); }
+      if (output) { if (stage === 'writing') { const draft = this.writingDraft(jobId); if (draft) this.store.outputs.update(output.id, { normalizedText: this.redact(draft) }); } this.failOutput(output, error); }
       throw error;
     }
     finally { pending = false; }
   }
-  private publicJob(job: Job): Job { return { ...job, chapterStartChoiceId: (job.payload.rpgChapterAnswer as { choiceId?: string } | undefined)?.choiceId, pendingChoice: job.status === 'paused' && !job.payload.rpgChoiceAnswer && !job.payload.generatedChapterId && !job.payload.rpgNextChoice ? job.payload.rpgChoice as RpgChoice | undefined : undefined, usageEstimated: Boolean(job.payload.usageEstimated), generatedChapterId: job.payload.generatedChapterId as string | undefined, title: job.payload.title as string | undefined, generationInput: job.kind === 'generate' ? { mode: job.payload.mode as GenerateInput['mode'], instruction: String(job.payload.instruction ?? ''), maxWords: job.payload.maxWords as number | undefined, title: job.payload.autoTitle ? undefined : job.payload.title as string | undefined } : undefined, purpose: job.payload.purpose === 'compress-summary' ? 'compress-summary' : undefined, payload: {} }; }
+  private writingDraft(jobId: string): string {
+    const row = this.store.db.prepare('SELECT text FROM job_writing_drafts WHERE job_id=?').get(jobId);
+    return String(row?.text ?? '');
+  }
+  private restoreRpgDraft(jobId: string, checkpoint: ModelToolContinuation, signal: AbortSignal): string {
+    const draft = this.writingDraft(jobId);
+    // Some gateways put the complete turn only in their final response.
+    if (typeof checkpoint.text === 'string' && checkpoint.text.length > draft.length && checkpoint.text.startsWith(draft)) {
+      this.writingDelta(jobId, checkpoint.text.slice(draft.length), signal);
+      return checkpoint.text;
+    }
+    return draft;
+  }
+  private publicJob(job: Job, draft?: string): Job {
+    const pendingChoice = job.status === 'paused' && !job.payload.rpgChoiceAnswer && !job.payload.generatedChapterId && !job.payload.rpgNextChoice ? job.payload.rpgChoice as RpgChoice | undefined : undefined;
+    const rpgDraft = (job.payload.rpgContinuation as ModelToolContinuation | undefined)?.text;
+    const canResumeDraft = job.kind === 'generate' && !job.payload.generatedChapterId && !pendingChoice && ['paused', 'failed'].includes(job.status)
+      && Boolean((draft ?? this.writingDraft(job.id)).trim() || typeof rpgDraft === 'string' && rpgDraft.trim());
+    return {
+      ...job, ...(canResumeDraft ? { canResumeDraft } : {}), pendingChoice,
+      chapterStartChoiceId: (job.payload.rpgChapterAnswer as { choiceId?: string } | undefined)?.choiceId,
+      usageEstimated: Boolean(job.payload.usageEstimated), generatedChapterId: job.payload.generatedChapterId as string | undefined,
+      title: job.payload.title as string | undefined,
+      generationInput: job.kind === 'generate' ? {
+        mode: job.payload.mode as GenerateInput['mode'], instruction: String(job.payload.instruction ?? ''),
+        maxWords: job.payload.maxWords as number | undefined, title: job.payload.autoTitle ? undefined : job.payload.title as string | undefined,
+      } : undefined,
+      purpose: job.payload.purpose === 'compress-summary' ? 'compress-summary' : undefined, payload: {},
+    };
+  }
   writingSnapshot(jobId: string): Extract<WritingEvent, { type: 'snapshot' }> {
     const job = this.get(jobId); if (job.kind !== 'generate') throw new HttpError('此任务不是正文生成任务', 400);
-    const row = this.store.db.prepare('SELECT text FROM job_writing_drafts WHERE job_id=?').get(job.id);
-    return JSON.parse(this.redact(JSON.stringify({ type: 'snapshot', text: String(row?.text ?? ''), title: String(job.payload.title ?? '新章节'), job: this.publicJob(job), chapterId: job.payload.generatedChapterId as string | undefined, activities: this.store.listWritingActivities(jobId) }))) as Extract<WritingEvent, { type: 'snapshot' }>;
+    const text = this.writingDraft(jobId);
+    return JSON.parse(this.redact(JSON.stringify({ type: 'snapshot', text, title: String(job.payload.title ?? '新章节'), job: this.publicJob(job, text), chapterId: job.payload.generatedChapterId as string | undefined, activities: this.store.listWritingActivities(jobId) }))) as Extract<WritingEvent, { type: 'snapshot' }>;
   }
   subscribeWriting(jobId: string, listener: (event: WritingEvent) => void): () => void {
     this.writingSnapshot(jobId); const listeners = this.writingListeners.get(jobId) ?? new Set(); listeners.add(listener); this.writingListeners.set(jobId, listeners);
     return () => { listeners.delete(listener); if (!listeners.size) this.writingListeners.delete(jobId); };
   }
   private emitWriting(jobId: string, event: WritingEvent) { for (const listener of this.writingListeners.get(jobId) ?? []) listener(event); }
-  private writingActivity(jobId: string, event: ModelActivityEvent) {
-    this.live(jobId);
-    const safeEvent = JSON.parse(this.redact(JSON.stringify(event))) as ModelActivityEvent;
-    const activity = this.store.recordWritingActivity(jobId, safeEvent, json => this.redact(json));
+  private writingActivity(jobId: string, event: ModelActivityEvent, signal: AbortSignal, attemptStart: number) {
+    const job = this.live(jobId, signal);
+    const id = job.payload.writingActivityScope ? `${job.payload.writingActivityScope}:${event.id}` : event.id;
+    const safeEvent = JSON.parse(this.redact(JSON.stringify({ ...event, id }))) as ModelActivityEvent;
+    const activity = this.store.recordWritingActivity(jobId, safeEvent, json => this.redact(json), attemptStart);
     if (activity) this.emitWriting(jobId, { type: 'activity', activity });
   }
   /** Called after a chapter transaction commits, so clients see final activity before the closing status. */
@@ -281,8 +311,8 @@ export class StoryEngine {
     for (const activity of activities) this.emitWriting(job.id, { type: 'activity', activity });
     this.emitWriting(job.id, { type: 'status', job: this.publicJob(job), chapterId: job.payload.generatedChapterId as string | undefined });
   }
-  private writingDelta(jobId: string, text: string) {
-    if (!text) return; this.live(jobId);
+  private writingDelta(jobId: string, text: string, signal: AbortSignal) {
+    if (!text) return; this.live(jobId, signal);
     this.store.db.prepare('INSERT INTO job_writing_drafts VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET text=text || excluded.text').run(jobId, text);
     this.emitWriting(jobId, { type: 'delta', text });
   }
@@ -380,17 +410,11 @@ export class StoryEngine {
     } else {
       if (!['paused', 'failed'].includes(job.status)) throw new HttpError('只能继续暂停或失败的任务');
       if (job.payload.rpgChoice && !job.payload.rpgChoiceAnswer && !job.payload.generatedChapterId && !job.payload.rpgNextChoice) throw new HttpError('请先选择剧情选项或填写自定义行动', 409);
-      if (job.payload.mode === 'rpg' && job.payload.rpgContinuation && !job.payload.generatedChapterId) {
-        this.assertRpgProvider(job);
-        const continuation = job.payload.rpgContinuation as ModelToolContinuation;
-        // A manual retry starts a new billable attempt after the last complete turn.
-        // The previous failed attempt remains charged and available in output records.
-        job.payload.rpgChargedUsage = { inputTokens: continuation.inputTokens, outputTokens: continuation.outputTokens };
-        this.store.db.prepare('INSERT INTO job_writing_drafts VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET text=excluded.text').run(job.id, continuation.text);
-      }
+      if (job.payload.mode === 'rpg' && job.payload.rpgContinuation && !job.payload.generatedChapterId) this.assertRpgProvider(job);
       if (job.kind === 'plan' && job.payload.purpose !== 'compress-summary') throw new HttpError('剧情规划功能已移除，历史记录仅供查看', 410);
       if (job.kind === 'image-placement') this.assertPlacementCurrent(job); else this.store.assertVersion(job.branchId, job.baseRevisionId);
       if (this.jobsInternal(undefined, true).some(other => other.kind !== 'image-placement' && job.kind !== 'image-placement' && other.id !== job.id && other.branchId === job.branchId)) throw new HttpError('故事线已有其他任务', 409);
+      if (job.kind === 'generate' && !job.payload.generatedChapterId) job.payload.writingRecovery = action;
       delete job.payload.extractionRetry;
       job.status = 'queued'; job.error = undefined; job.message = '等待继续'; this.save(job); queueMicrotask(() => this.pump());
     }
@@ -451,7 +475,12 @@ export class StoryEngine {
       const controller = new AbortController(); this.controllers.set(job.id, controller); const run = this.run(job.id, controller).finally(() => { this.controllers.delete(job.id); this.runs.delete(job.id); this.pump(); }); this.runs.set(job.id, run);
     }
   }
-  private live(jobId: string): Job { const job = this.get(jobId); if (this.closed || job.status !== 'running') throw new DOMException('任务已停止', 'AbortError'); if (job.kind === 'image-placement') this.assertPlacementCurrent(job); else this.store.assertVersion(job.branchId, job.baseRevisionId); return job; }
+  private live(jobId: string, signal?: AbortSignal): Job {
+    const job = this.get(jobId);
+    if (this.closed || job.status !== 'running' || signal && (signal.aborted || this.controllers.get(jobId)?.signal !== signal)) throw new DOMException('任务已停止', 'AbortError');
+    if (job.kind === 'image-placement') this.assertPlacementCurrent(job); else this.store.assertVersion(job.branchId, job.baseRevisionId);
+    return job;
+  }
   private provider(role: 'writing' | 'planning' | 'extraction' | 'recall', projectId: string): ProviderConfig {
     const settings = normalizeModelSettings(this.getSettings(projectId)); const providerId = settings[`${role}ProviderId`]; const config = settings.providers.find(p => p.id === providerId);
     if (role === 'recall' && !providerId) return this.provider('writing', projectId);
@@ -989,15 +1018,27 @@ export class StoryEngine {
         const rewriteSource: RewriteSource | undefined = original ? { chapterId: String(job.payload.sourceChapterId), title: String(job.payload.sourceChapterTitle ?? JSON.parse(String(original.data)).title), text: String(original.text), selection: input.selection } : undefined;
         const continuation = input.mode === 'rpg' ? job.payload.rpgContinuation as ModelToolContinuation | undefined : undefined;
         const extensions = this.extensions?.session(controller.signal, continuation?.extensionLoads);
-        if (!continuation) {
-          this.store.clearWritingActivities(job.id);
-          this.store.db.prepare('INSERT INTO job_writing_drafts VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET text=excluded.text').run(job.id, '');
+        const recovery = job.payload.writingRecovery;
+        const draft = continuation && recovery !== 'retry' ? this.restoreRpgDraft(jobId, continuation, controller.signal)
+          : recovery === 'resume' ? this.writingDraft(jobId) : '';
+        const resumeDraft = recovery === 'resume' && draft.trim() ? this.redact(draft) : undefined;
+        delete job.payload.writingRecovery;
+        if (recovery && continuation) {
+          job.payload.rpgChargedUsage = { inputTokens: continuation.inputTokens, outputTokens: continuation.outputTokens };
         }
+        if (resumeDraft) {
+          // Pending tool calls retain their activity IDs when the same call finishes.
+          if (!continuation?.pending) job.payload.writingActivityScope = randomUUID();
+        } else if (!continuation || recovery) {
+          if (!continuation) { this.store.clearWritingActivities(job.id); delete job.payload.writingActivityScope; }
+          this.store.db.prepare('INSERT INTO job_writing_drafts VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET text=excluded.text').run(job.id, continuation?.text ?? '');
+        }
+        this.save(job, false);
         const references = continuation ? undefined : await this.recallWriting(jobId, context, rewriteSource, controller.signal);
         job = this.live(jobId);
         this.emitWriting(job.id, this.writingSnapshot(job.id));
-        job.message = '正在流式生成正文'; this.save(job);
-        if (!continuation) { job.payload.imageStartingEntityIds = state.entities.map(entity => entity.id); job.payload.imageRequests = []; delete job.payload.pendingPlotPlan; this.save(job); }
+        job.message = resumeDraft ? '正在从草稿末尾继续生成' : '正在流式生成正文'; this.save(job);
+        if (!continuation && !resumeDraft) { job.payload.imageStartingEntityIds = state.entities.map(entity => entity.id); job.payload.imageRequests = []; delete job.payload.pendingPlotPlan; this.save(job); }
         const illustrations = this.imageTools(jobId);
         const rpg = input.mode === 'rpg' && state.rpg ? this.rpgTools(jobId) : { tools: [] };
         const prompt: ModelRequest = continuation ? { system: '', prompt: '', writingOutputMode: continuation.writingOutputMode } : this.taskPrompt(job.projectId, 'writing', {
@@ -1018,7 +1059,22 @@ export class StoryEngine {
           job.payload.rpgProvider = { id: provider.id, protocol: provider.protocol, model: provider.model, baseUrl: provider.baseUrl }; this.save(job);
         }
         const maxToolRounds = writingSettings.maxToolRounds ?? (input.mode === 'rpg' ? 24 : extensions?.tools.length ? 16 : 6);
-        const request = this.budget(job, provider, { ...prompt, signal: controller.signal, tools, maxToolRounds, ...(extensions?.tools.length ? { extensionLoads: extensions.loaded } : {}), onTextDelta: text => this.writingDelta(jobId, text), onActivity: event => this.writingActivity(jobId, event), ...(input.mode === 'rpg' ? { continuation, chapterBudget: { targetWords: normalizeChapterWords(input.maxWords) }, onContinuation: (value: ModelToolContinuation) => { const fresh = this.live(jobId); fresh.payload.rpgContinuation = JSON.parse(this.redact(JSON.stringify(value))) as ModelToolContinuation; this.save(fresh); } } : {}) });
+        const request = this.budget(job, provider, {
+          ...prompt, signal: controller.signal, tools, maxToolRounds, resumeDraft,
+          ...(extensions?.tools.length ? { extensionLoads: extensions.loaded } : {}),
+          onTextDelta: text => this.writingDelta(jobId, text, controller.signal),
+          onActivity: event => this.writingActivity(jobId, event, controller.signal, resumeDraft?.length ?? 0),
+          ...(input.mode === 'rpg' ? {
+            continuation, chapterBudget: { targetWords: normalizeChapterWords(input.maxWords) },
+            onContinuation: (value: ModelToolContinuation) => {
+              const fresh = this.live(jobId, controller.signal);
+              const previous = fresh.payload.rpgContinuation as ModelToolContinuation | undefined;
+              const checkpoint = JSON.parse(this.redact(JSON.stringify(value))) as ModelToolContinuation;
+              fresh.payload.rpgContinuation = checkpoint; this.save(fresh);
+              if (checkpoint.round !== previous?.round) this.restoreRpgDraft(jobId, checkpoint, controller.signal);
+            },
+          } : {}),
+        });
         const { result, output } = await this.requestCaptured(jobId, 'writing', request, req => this.models.generateText(provider, req), result => result.text);
         this.applyWriting(this.live(jobId), output, result.text, false);
         return;

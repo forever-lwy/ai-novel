@@ -173,16 +173,21 @@ describe('Gemini streamed function arguments', () => {
     } finally { allowLookup.resolve(); allowEnd.resolve(); await result.catch(() => undefined); }
   });
 
-  it('keeps partial prose and prevents every tool execution or retry when arguments remain incomplete', async () => {
-    const execute = vi.fn(); const captured: CapturedModelResponse[] = [];
-    const service = await upstream((_index, _body, res) => {
+  it('resumes partial carrier prose only on request and does not replay the interrupted tool calls', async () => {
+    const execute = vi.fn(); const captured: CapturedModelResponse[] = []; const deltas: string[] = [];
+    const service = await upstream((index, _body, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.end(sse([call({ name: 'emit_complete_text', partialArgs: [arg('$.content', '已收到的正文', true)], willContinue: true }), call({ name: 'read_entity', args: { id: 'person' } })]) + stop);
+      if (!index) res.end(sse([call({ name: 'emit_complete_text', partialArgs: [arg('$.content', '已收到的正文', true)], willContinue: true }), call({ name: 'read_entity', args: { id: 'person' } })]) + stop);
+      else res.end(sse([call({ name: 'emit_complete_text', partialArgs: [arg('$.content', '，接上后半句。')], willContinue: false })]) + stop);
     });
-    const result = generateText(config(service.url), { system: '', prompt: '写作', writingOutputMode: 'tool', responseCarrier: { name: 'emit_complete_text', field: 'content' }, tools: [{ name: 'read_entity', description: '', parameters: {}, execute }], onTextDelta: () => {}, onResponse: value => captured.push(value) });
-    await expect(result).rejects.toThrow('尚未完整');
+    const request: ModelRequest = { system: '', prompt: '写作', writingOutputMode: 'tool', responseCarrier: { name: 'emit_complete_text', field: 'content' }, tools: [{ name: 'read_entity', description: '', parameters: {}, execute }], onTextDelta: text => deltas.push(text), onResponse: value => captured.push(value) };
+    await expect(generateText(config(service.url), request)).rejects.toThrow('尚未完整');
     expect(execute).not.toHaveBeenCalled(); expect(service.bodies).toHaveLength(1);
     expect(captured[0]).toMatchObject({ text: '已收到的正文', incomplete: true });
+    const result = await generateText(config(service.url), { ...request, resumeDraft: deltas.join('') });
+    expect(JSON.stringify(service.bodies[1].contents)).toContain('已收到的正文');
+    expect(result.text).toBe('已收到的正文，接上后半句。'); expect(deltas.join('')).toBe(result.text);
+    expect(execute).not.toHaveBeenCalled(); expect(service.bodies).toHaveLength(2);
   });
 
   it('assembles one structured submission without another confirmation request', async () => {

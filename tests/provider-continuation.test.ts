@@ -26,15 +26,52 @@ function toolTurn(protocol: ProviderProtocol) {
   if (protocol === 'gemini') return { candidates: [{ content: { parts: [{ text: '你来到河边。' }, ...calls.map(call => ({ functionCall: { id: call.id, name: call.name, args: call.args }, thoughtSignature: 'signed-reasoning' }))] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 } };
   return { content: [{ type: 'thinking', thinking: '内部思考', signature: 'signed-reasoning' }, { type: 'text', text: '你来到河边。' }, ...calls.map(call => ({ type: 'tool_use', id: call.id, name: call.name, input: call.args }))], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 2 } };
 }
-function prose(protocol: ProviderProtocol) {
-  if (protocol === 'openai-chat') return { choices: [{ message: { content: '你决定渡河。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 11, completion_tokens: 4 } };
-  if (protocol === 'openai-responses') return { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '你决定渡河。' }] }], usage: { input_tokens: 11, output_tokens: 4 } };
-  if (protocol === 'gemini') return { candidates: [{ content: { parts: [{ text: '你决定渡河。' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 4 } };
-  return { content: [{ type: 'text', text: '你决定渡河。' }], stop_reason: 'end_turn', usage: { input_tokens: 11, output_tokens: 4 } };
+function prose(protocol: ProviderProtocol, text = '你决定渡河。') {
+  if (protocol === 'openai-chat') return { choices: [{ message: { content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 11, completion_tokens: 4 } };
+  if (protocol === 'openai-responses') return { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 11, output_tokens: 4 } };
+  if (protocol === 'gemini') return { candidates: [{ content: { parts: [{ text }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 4 } };
+  return { content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 11, output_tokens: 4 } };
 }
 const request = (read: (args: Record<string, unknown>) => unknown, ask: () => unknown): ModelRequest => ({ system: '重要决定等待玩家选择。', prompt: '开始体验。', tools: [{ name: 'read_entity', description: '读取人物', parameters: { type: 'object' }, execute: read }, { name: 'ask_user', description: '询问玩家', parameters: { type: 'object' }, execute: ask }] });
 
 describe('persistent human decisions inside provider tool rounds', () => {
+  it.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'claude'])('%s sends the saved draft as context and streams only the continuation', async protocol => {
+    const draft = '  未完的一句🛶，';
+    const addition = '\n\n你决定渡河。';
+    const service = await upstream((_body, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(prose(protocol, draft + addition)));
+    });
+    const model = config(protocol, service.baseUrl);
+    const deltas: string[] = [];
+    const original = request(() => ({}), () => ({}));
+    const resumed = { ...original, resumeDraft: draft, onTextDelta: (value: string) => deltas.push(value) };
+    const result = await generateText(model, resumed);
+    expect(result.text).toBe(draft + addition); expect(deltas.join('')).toBe(addition);
+    expect(service.bodies).toHaveLength(1);
+    expect(JSON.stringify(service.bodies[0])).toContain(draft);
+    expect(JSON.parse(buildRequestSnapshot(model, resumed).body)).toEqual(service.bodies[0]);
+    expect(estimateModelRequestInputTokens(model, resumed)).toBeGreaterThan(estimateModelRequestInputTokens(model, original));
+  });
+
+  it('preserves a partial match across stream frames and rejects a reply that only echoes the draft', async () => {
+    const draft = '月光照在桥上。';
+    const responses = [['月', '色依旧。'], ['月光照', '在桥上。']];
+    const service = await upstream((_body, reply, index) => {
+      reply.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      for (const content of responses[index]) reply.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
+      reply.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    });
+    const deltas: string[] = [];
+    const resume: ModelRequest = { system: '', prompt: '续写', resumeDraft: draft, onTextDelta: text => deltas.push(text) };
+    const model = config('openai-chat', service.baseUrl);
+    expect((await generateText(model, resume)).text).toBe(draft + '月色依旧。');
+    expect(deltas.join('')).toBe('月色依旧。');
+    deltas.length = 0;
+    await expect(generateText(model, resume)).rejects.toThrow('没有续写新的正文');
+    expect(deltas.join('')).toBe('');
+  });
+
   it.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'claude'])('%s resumes the exact unfinished tool turn without repeating prose, prior tools or requests', async protocol => {
     const service = await upstream((_body, response, index) => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(index === 0 ? toolTurn(protocol) : prose(protocol))); });
     const model = config(protocol, service.baseUrl);

@@ -231,7 +231,7 @@ const modelServer = createServer(async (req, res) => {
       } else { frame({ reasoning_content: 'POST_PLANNING_AFTER_TOOL：确认后续安排已经提交。' }); frame({ content: 'POST_PLANNING_ACK：后续规划完成。' }); frame({}, 'stop'); }
       res.end(frames.join('') + 'data: [DONE]\n\n'); return;
     }
-    if (body.model === 'e2e-inline-control') {
+    if (body.model === 'e2e-inline-control' || body.model === 'e2e-resume-draft') {
       const attempt = modelRequestsByModel[modelName];
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const frame = (content, finish_reason = null) => { if (!res.destroyed) res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: content ? { content } : {}, finish_reason }] })}\n\n`); };

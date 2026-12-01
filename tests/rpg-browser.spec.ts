@@ -53,7 +53,7 @@ async function waitChoice(page: Page) {
 async function showChoiceWithProse(page: Page, scrollToProse = true) {
   const choice = page.getByRole('region', { name: '决定接下来的剧情', exact: true });
   const paragraph = page.locator('article.streaming-manuscript > .streaming-prose.prose > p, article.streaming-manuscript > .streaming-prose .prose > p').last();
-  if (scrollToProse) await paragraph.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  if (scrollToProse) await paragraph.evaluate(element => element.scrollIntoView({ block: 'start', behavior: 'instant' }));
   await expect.poll(async () => {
     const bounds = await paragraph.boundingBox(); const tabs = await page.locator('.workspace-tabs').boundingBox(); const viewport = page.viewportSize();
     return !!bounds && !!tabs && !!viewport && bounds.y >= tabs.y + tabs.height && bounds.y + bounds.height <= viewport.height && bounds.x >= 0 && bounds.x + bounds.width <= viewport.width;
