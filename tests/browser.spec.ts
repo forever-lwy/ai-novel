@@ -1182,6 +1182,37 @@ test('作者实时查看公开思考与工具过程，默认折叠且正文独�
   } finally { await page.request.put('/api/settings', { data: originalSettings }); }
 });
 
+test('查完原文但没有正文时遇到 HTTP 520，刷新后从已有检索继续生成', async ({ page }, testInfo) => {
+  const previous = await (await page.request.get('/api/settings')).json();
+  const model = 'e2e-tool-only-520';
+  try {
+    expect((await page.request.put('/api/settings', { data: {
+      ...previous, providers: [{ id: model, name: '本地工具续接', protocol: 'openai-chat', baseUrl: mockUrl }],
+      writingProviderId: model, writingModel: model, extractionProviderId: model, extractionModel: 'e2e-fixture',
+    } })).ok()).toBeTruthy();
+    const title = 'E2E 检索后继续'; await createProject(page, title); await showGenerationProcess(page);
+    await page.getByRole('button', { name: '开始创作', exact: true }).click();
+    const modal = page.getByRole('dialog'); await modal.getByLabel('章节标题（可选）', { exact: true }).fill('信');
+    await modal.getByRole('button', { name: '开始生成', exact: true }).click();
+    const controls = page.getByRole('region', { name: '生成控制' });
+    await expect(controls.getByRole('alert')).toContainText('HTTP 520');
+    await expect(controls.getByRole('button', { name: '继续生成', exact: true })).toBeEnabled();
+    await expect(controls).toContainText('工具返回的资料已保存');
+    await expect(page.locator('.writing-activity[data-kind=tool][data-status=completed]')).toHaveCount(2);
+    await controls.scrollIntoViewIfNeeded(); await page.screenshot({ path: testInfo.outputPath('tool-only-520.png') });
+    await page.reload(); await page.getByRole('button', { name: `打开作品 ${title}`, exact: true }).click();
+    await tab(page, '任务');
+    const card = page.locator('.job-card').filter({ has: page.locator('.status-pill.failed') });
+    await expect(card.getByRole('button', { name: '继续生成', exact: true })).toBeEnabled();
+    await card.getByRole('button', { name: '查看生成过程与正文' }).click();
+    await controls.getByRole('button', { name: '继续生成', exact: true }).click();
+    await expect.poll(() => visibleProse(page)).toContain('他读完手里的信，推开了门。');
+    await completedJobs(page, 2);
+    const stats = await (await page.request.get(mockUrl.slice(0, -3) + '/__e2e/stats')).json();
+    expect(stats.modelRequestsByModel[model]).toBe(4);
+  } finally { await page.request.put('/api/settings', { data: previous }); }
+});
+
 test('刷新后从任务页继续中断的正文，已收到的段落与续写一起保存', async ({ page }) => {
   const previous = await (await page.request.get('/api/settings')).json();
   const model = 'e2e-resume-draft';

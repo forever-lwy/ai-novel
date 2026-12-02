@@ -174,7 +174,8 @@ describe('author writing activity persistence and streaming', () => {
       beganAgain.resolve(); await pending(finish.promise, request.signal); return '旅人来到桥边。';
     }));
     const writing = start(context); const events: WritingEvent[] = []; context.engine.subscribeWriting(writing.id, event => events.push(event));
-    expect((await terminal(context.engine, writing.id)).status).toBe('failed');
+    const failed = await terminal(context.engine, writing.id);
+    expect(failed.status).toBe('failed'); expect(failed.canResumeTools).toBeUndefined(); expect(failed.canResumeDraft).toBeUndefined();
     expect(context.engine.listWritingActivities(writing.id)).toMatchObject([{ id: 'thought-1', status: 'failed' }]);
     const retryFrom = events.length; context.engine.action(writing.id, 'retry'); await beganAgain.promise;
     expect(events.slice(retryFrom).some(event => event.type === 'snapshot' && event.activities?.length === 0 && event.text === '')).toBe(true);

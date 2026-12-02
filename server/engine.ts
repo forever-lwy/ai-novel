@@ -13,6 +13,7 @@ import { HttpError, OutputValidationError, Store, rpgSetupSchema, rpgChoiceSchem
 import { extractionContext, normalizeExtraction, splitExtractionBlocks as splitBlocks } from './extraction.js';
 import { buildWritingContext } from './writing-context.js';
 import { parseRecallSelection, recallCandidates, recallCatalog, writingRecallSchema, writingReferences, type RewriteSource, type WritingRecall } from './writing-recall.js';
+import { hasReturnedToolResult, recoverWritingConversation } from './writing-recovery.js';
 import { chapterNamingRequest, parseGeneratedChapterTitle } from './chapter-naming.js';
 import type { ImageService } from './images.js';
 import type { ExtensionService } from './extensions.js';
@@ -240,7 +241,13 @@ export class StoryEngine {
         catch (error) { captureFailed = true; failedCaptureUsage = response; throw error; }
       };
       const result = await invoke({ ...request,
-        onRequest: snapshot => { if (!pending) return; try { output = this.capture(job, stage, { request: snapshot, rawResponse: '', text: '', inputTokens: 0, outputTokens: 0 }, chapterId, blockIndex); } catch (error) { captureFailed = true; throw error; } },
+        onRequest: snapshot => {
+          if (!pending) return;
+          try {
+            if (stage === 'writing' && snapshot.writingTurn) snapshot = { ...snapshot, writingTurn: { ...snapshot.writingTurn, proseLength: this.redact(this.writingDraft(jobId)).length } };
+            output = this.capture(job, stage, { request: snapshot, rawResponse: '', text: '', inputTokens: 0, outputTokens: 0 }, chapterId, blockIndex);
+          } catch (error) { captureFailed = true; throw error; }
+        },
         onResponse: saveResponse,
       });
       if (!received) saveResponse({ rawResponse: content(result), text: content(result), inputTokens: result.inputTokens, outputTokens: result.outputTokens });
@@ -275,10 +282,11 @@ export class StoryEngine {
   private publicJob(job: Job, draft?: string): Job {
     const pendingChoice = job.status === 'paused' && !job.payload.rpgChoiceAnswer && !job.payload.generatedChapterId && !job.payload.rpgNextChoice ? job.payload.rpgChoice as RpgChoice | undefined : undefined;
     const rpgDraft = (job.payload.rpgContinuation as ModelToolContinuation | undefined)?.text;
-    const canResumeDraft = job.kind === 'generate' && !job.payload.generatedChapterId && !pendingChoice && ['paused', 'failed'].includes(job.status)
-      && Boolean((draft ?? this.writingDraft(job.id)).trim() || typeof rpgDraft === 'string' && rpgDraft.trim());
+    const interrupted = job.kind === 'generate' && !job.payload.generatedChapterId && !pendingChoice && ['paused', 'failed'].includes(job.status);
+    const canResumeDraft = interrupted && Boolean((draft ?? this.writingDraft(job.id)).trim() || typeof rpgDraft === 'string' && rpgDraft.trim());
+    const canResumeTools = interrupted && (job.payload.mode === 'rpg' ? Boolean(job.payload.rpgContinuation) : this.store.hasWritingToolResults(job.id));
     return {
-      ...job, ...(canResumeDraft ? { canResumeDraft } : {}), pendingChoice,
+      ...job, ...(canResumeDraft ? { canResumeDraft } : {}), ...(canResumeTools ? { canResumeTools } : {}), pendingChoice,
       chapterStartChoiceId: (job.payload.rpgChapterAnswer as { choiceId?: string } | undefined)?.choiceId,
       usageEstimated: Boolean(job.payload.usageEstimated), generatedChapterId: job.payload.generatedChapterId as string | undefined,
       title: job.payload.title as string | undefined,
@@ -1011,7 +1019,7 @@ export class StoryEngine {
         const input = job.payload as unknown as GenerateInput;
         const state = this.store.state(job.branchId); const provider = { ...this.provider('writing', job.projectId), stream: true };
         const writingSettings = normalizeTaskSettings(this.getSettings(job.projectId).taskSettings).writing;
-        const aliases = job.payload.rpgLookupAliases as Record<string, string> | undefined;
+        const aliases = (job.payload.writingLookupAliases ?? job.payload.rpgLookupAliases) as Record<string, string> | undefined;
         const context = buildWritingContext({ state, premise: state.premise ?? this.store.getProject(job.projectId).premise, chapterText: id => this.store.chapter(job.branchId, id).text, original: this.writingReference(job), lookupAliases: aliases, recentChapterCount: writingSettings.recentChapterCount });
         const original = job.payload.sourceChapterId && !input.regenerate ? this.store.db.prepare('SELECT data,text FROM chapter_texts WHERE id=?').get(String(job.payload.sourceChapterId)) : undefined;
         const selected = original ? input.selection ? String(original.text).slice(input.selection.start, input.selection.end) : String(original.text) : undefined;
@@ -1019,6 +1027,8 @@ export class StoryEngine {
         const continuation = input.mode === 'rpg' ? job.payload.rpgContinuation as ModelToolContinuation | undefined : undefined;
         const extensions = this.extensions?.session(controller.signal, continuation?.extensionLoads);
         const recovery = job.payload.writingRecovery;
+        const previousTools = recovery === 'resume' && input.mode !== 'rpg' ? this.store.listWritingActivities(jobId).filter(hasReturnedToolResult) : [];
+        const previousOutput = previousTools.length && typeof job.payload.lastOutputId === 'string' ? this.store.outputs.get(job.payload.lastOutputId) : undefined;
         const draft = continuation && recovery !== 'retry' ? this.restoreRpgDraft(jobId, continuation, controller.signal)
           : recovery === 'resume' ? this.writingDraft(jobId) : '';
         const resumeDraft = recovery === 'resume' && draft.trim() ? this.redact(draft) : undefined;
@@ -1026,19 +1036,19 @@ export class StoryEngine {
         if (recovery && continuation) {
           job.payload.rpgChargedUsage = { inputTokens: continuation.inputTokens, outputTokens: continuation.outputTokens };
         }
-        if (resumeDraft) {
-          // Pending tool calls retain their activity IDs when the same call finishes.
-          if (!continuation?.pending) job.payload.writingActivityScope = randomUUID();
-        } else if (!continuation || recovery) {
+        const keepProgress = Boolean(resumeDraft || previousTools.length);
+        if (!keepProgress && (!continuation || recovery)) {
           if (!continuation) { this.store.clearWritingActivities(job.id); delete job.payload.writingActivityScope; }
           this.store.db.prepare('INSERT INTO job_writing_drafts VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET text=excluded.text').run(job.id, continuation?.text ?? '');
         }
         this.save(job, false);
-        const references = continuation ? undefined : await this.recallWriting(jobId, context, rewriteSource, controller.signal);
+        const references = continuation ? undefined : previousTools.length && !job.payload.writingRecall
+          ? { rewriteSourceText: writingReferences(rewriteSource, []), rewriteSourceContent: rewriteSource?.text }
+          : await this.recallWriting(jobId, context, rewriteSource, controller.signal);
         job = this.live(jobId);
         this.emitWriting(job.id, this.writingSnapshot(job.id));
-        job.message = resumeDraft ? '正在从草稿末尾继续生成' : '正在流式生成正文'; this.save(job);
-        if (!continuation && !resumeDraft) { job.payload.imageStartingEntityIds = state.entities.map(entity => entity.id); job.payload.imageRequests = []; delete job.payload.pendingPlotPlan; this.save(job); }
+        job.message = resumeDraft ? '正在从草稿末尾继续生成' : previousTools.length || recovery === 'resume' && continuation ? '正在沿用已完成的工具结果继续写作' : '正在流式生成正文'; this.save(job);
+        if (!continuation && !keepProgress) { job.payload.imageStartingEntityIds = state.entities.map(entity => entity.id); job.payload.imageRequests = []; delete job.payload.pendingPlotPlan; this.save(job); }
         const illustrations = this.imageTools(jobId);
         const rpg = input.mode === 'rpg' && state.rpg ? this.rpgTools(jobId) : { tools: [] };
         const prompt: ModelRequest = continuation ? { system: '', prompt: '', writingOutputMode: continuation.writingOutputMode } : this.taskPrompt(job.projectId, 'writing', {
@@ -1059,13 +1069,17 @@ export class StoryEngine {
           job.payload.rpgProvider = { id: provider.id, protocol: provider.protocol, model: provider.model, baseUrl: provider.baseUrl }; this.save(job);
         }
         const maxToolRounds = writingSettings.maxToolRounds ?? (input.mode === 'rpg' ? 24 : extensions?.tools.length ? 16 : 6);
+        const savedTurn = previousTools.length ? recoverWritingConversation(job, previousOutput, provider, { ...prompt, tools }, previousTools, resumeDraft ?? '') : undefined;
+        if (savedTurn?.extensionLoads && extensions) Object.assign(extensions.loaded, savedTurn.extensionLoads);
         const request = this.budget(job, provider, {
           ...prompt, signal: controller.signal, tools, maxToolRounds, resumeDraft,
+          continuation: continuation ?? savedTurn,
+          recoveredToolResults: !savedTurn && previousTools.length ? previousTools.map(({ name, arguments: args, result, error }) => ({ name, arguments: args, result, error })) : undefined,
           ...(extensions?.tools.length ? { extensionLoads: extensions.loaded } : {}),
           onTextDelta: text => this.writingDelta(jobId, text, controller.signal),
           onActivity: event => this.writingActivity(jobId, event, controller.signal, resumeDraft?.length ?? 0),
           ...(input.mode === 'rpg' ? {
-            continuation, chapterBudget: { targetWords: normalizeChapterWords(input.maxWords) },
+            chapterBudget: { targetWords: normalizeChapterWords(input.maxWords) },
             onContinuation: (value: ModelToolContinuation) => {
               const fresh = this.live(jobId, controller.signal);
               const previous = fresh.payload.rpgContinuation as ModelToolContinuation | undefined;
@@ -1075,6 +1089,9 @@ export class StoryEngine {
             },
           } : {}),
         });
+        if (recovery === 'resume' && (keepProgress || continuation) && !continuation?.pending) {
+          job.payload.writingActivityScope = randomUUID(); this.save(job, false);
+        }
         const { result, output } = await this.requestCaptured(jobId, 'writing', request, req => this.models.generateText(provider, req), result => result.text);
         this.applyWriting(this.live(jobId), output, result.text, false);
         return;

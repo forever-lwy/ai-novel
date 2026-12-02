@@ -8,10 +8,12 @@ export function GenerationRecovery({ job, busy, onAction }: ControlProps) {
   if (!['failed', 'paused'].includes(job.status) || job.pendingChoice) return null;
   const saved = !!job.generatedChapterId;
   const rpg = job.generationInput?.mode === 'rpg';
+  const hasProgress = job.canResumeDraft || job.canResumeTools;
   const hint = saved ? '正文已保存，接下来只处理资料整理。'
+    : job.canResumeTools ? (job.canResumeDraft ? '工具结果和草稿都已保存，继续生成会从正文末尾接着写。' : '工具返回的资料已保存，继续生成会用这些资料接着写。')
     : job.canResumeDraft ? '继续生成会从草稿末尾接着写。'
     : rpg ? '将从已保存的体验进度继续。' : '还没有收到正文，将按原要求生成。';
-  const resume = job.canResumeDraft || job.status === 'paused';
+  const resume = hasProgress || job.status === 'paused';
   const label = (resume ? '继续' : '重试') + (saved ? '资料整理' : '生成');
   return <>
     <p className="hint">{hint}这次请求可能再次计费。</p>
@@ -20,7 +22,7 @@ export function GenerationRecovery({ job, busy, onAction }: ControlProps) {
         {resume ? <Play size={14} /> : <RefreshCw size={14} />}
         {busy ? '正在提交…' : label}
       </button>
-      {job.canResumeDraft && <button className="button secondary small" disabled={busy} onClick={() => onAction('retry')}><RefreshCw size={14} />{rpg ? '重试本轮' : '从头重新生成'}</button>}
+      {hasProgress && <button className="button secondary small" disabled={busy} onClick={() => onAction('retry')}><RefreshCw size={14} />{rpg ? '重试本轮' : '从头重新生成'}</button>}
     </div>
   </>;
 }

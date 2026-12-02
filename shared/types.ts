@@ -103,7 +103,7 @@ export interface ProjectSettingsRecord { revision: string; overrides: ProjectSet
 export interface ProjectSettingsView extends ProjectSettingsRecord { global: Settings; effective: Settings }
 export type JobKind = 'import' | 'extract' | 'generate' | 'plan' | 'image-placement';
 export type JobStatus = 'queued' | 'running' | 'paused' | 'failed' | 'completed' | 'cancelled' | 'stale';
-export interface Job { id: string; projectId: string; branchId: string; kind: JobKind; status: JobStatus; baseRevisionId: string; progress: number; total: number; message: string; error?: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean; createdAt: string; updatedAt: string; payload: Record<string, unknown>; generatedChapterId?: string; canResumeDraft?: boolean; chapterStartChoiceId?: string; title?: string; purpose?: 'compress-summary'; generationInput?: Pick<GenerateInput, 'mode' | 'instruction' | 'maxWords' | 'title' | 'rpg'>; pendingChoice?: RpgChoice }
+export interface Job { id: string; projectId: string; branchId: string; kind: JobKind; status: JobStatus; baseRevisionId: string; progress: number; total: number; message: string; error?: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean; createdAt: string; updatedAt: string; payload: Record<string, unknown>; generatedChapterId?: string; canResumeDraft?: boolean; canResumeTools?: boolean; chapterStartChoiceId?: string; title?: string; purpose?: 'compress-summary'; generationInput?: Pick<GenerateInput, 'mode' | 'instruction' | 'maxWords' | 'title' | 'rpg'>; pendingChoice?: RpgChoice }
 export type ThinkingSource = 'native' | 'preset';
 export type ModelActivityEvent = { type: 'thinking'; id: string; text: string; thinkingSource?: ThinkingSource } | { type: 'thinking_done'; id: string } | { type: 'thinking_usage'; id: string; thinkingTokens: number; afterTools: boolean } | { type: 'tool_call'; id: string; name: string; arguments: Record<string, unknown> } | { type: 'tool_result'; id: string; name: string; result?: unknown; error?: string };
 export interface WritingActivity { id: string; kind: 'thinking' | 'tool'; text?: string; thinkingSource?: ThinkingSource; /** Reported native thinking usage when the provider returned no public summary. */ thinkingTokens?: number; name?: string; arguments?: Record<string, unknown>; result?: unknown; status: 'running' | 'completed' | 'failed'; error?: string; /** UTF-16 offset in author-visible prose when this activity first appeared. */ proseOffset?: number }
@@ -117,7 +117,10 @@ export interface ExtractionResult {
 }
 export interface PlanningResult { coarse?: string; fine: Outline['fine']; foreshadows: ExtractionResult['foreshadows'] }
 export interface ModelResult { text: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean }
-export interface ModelRequestSnapshot { protocol: ProviderProtocol; model: string; url: string; method: 'POST'; headers: Record<string, string>; body: string; startedAt: string; timeoutMs: number; stream: boolean }
+export interface ModelRequestSnapshot { protocol: ProviderProtocol; model: string; url: string; method: 'POST'; headers: Record<string, string>; body: string; startedAt: string; timeoutMs: number; stream: boolean;
+  /** Local cursor for the completed tool rounds already present in this request body. */
+  writingTurn?: { providerId: string; round: number; callCount: number; proseLength: number; extensionLoads?: Record<string, string> };
+}
 export interface ModelTransportDiagnostics { elapsedMs: number; responseBytes: number; responseHeaders: Record<string, string>; transport: 'http' | 'network_error' | 'timeout' | 'cancelled' | 'interrupted'; errorCode?: string; modelOutcome?: 'completed' | 'blocked' | 'truncated' | 'empty' | 'error'; finishReason?: string; promptBlockReason?: string }
 export interface CapturedModelResponse { rawResponse: string; text: string; inputTokens: number; outputTokens: number; httpStatus?: number; incomplete?: boolean; request?: ModelRequestSnapshot; diagnostics?: ModelTransportDiagnostics }
 export interface ModelTool { name: string; description: string; parameters: Record<string, unknown>; execute: (arguments_: Record<string, unknown>) => Promise<unknown> | unknown }
@@ -138,6 +141,7 @@ export interface ModelStructuredOutput { mode: 'json_schema' | 'tool'; name: str
 export interface ModelRequest { extensionLoads?: Record<string, string>; system: string; prompt: string; messages?: PromptMessage[]; writingOutputMode?: WritingOutputMode; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn'; presetMessageCount?: number; textFilter?: PromptTextFilter; structuredOutput?: ModelStructuredOutput; signal?: AbortSignal; maxOutputTokens?: number; maxToolRounds?: number; chapterBudget?: { targetWords: number }; onRequest?: (request: ModelRequestSnapshot) => void; onResponse?: (response: CapturedModelResponse) => void; onTextDelta?: (text: string) => void; onActivity?: (event: ModelActivityEvent) => void; tools?: ModelTool[]; continuation?: ModelToolContinuation; onContinuation?: (state: ModelToolContinuation) => void | Promise<void>;
   /** On explicit resume, the returned prose includes this saved prefix. Deltas contain only new prose. */
   resumeDraft?: string;
+  recoveredToolResults?: Pick<WritingActivity, 'name' | 'arguments' | 'result' | 'error'>[];
 }
 export type OutputStage = 'planning' | 'compression' | 'writing' | 'chapter-title' | 'extraction' | 'image-placement' | 'recall';
 export interface OutputIssue { path: string; message: string; paragraph?: number; quote?: string; sourceText?: string }

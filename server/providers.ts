@@ -17,7 +17,7 @@ export { validateProviderOptions } from './provider-options.js';
 
 export const MODEL_TIMEOUT_MS = DEFAULT_MODEL_TIMEOUT_MS;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-const MAX_TOOL_ROUNDS = 100;
+export const MAX_TOOL_ROUNDS = 100;
 
 type JsonObject = Record<string, any>;
 
@@ -419,7 +419,7 @@ function inspectBody(config: ProviderConfig, response: Response | undefined, bod
 }
 
 /** A single billable request. Failures never trigger automatic retries. */
-async function sendModelRequest(config: ProviderConfig, request: ModelRequest, wire: ReturnType<typeof requestBody>): Promise<{ data: JsonObject; result: ModelResult }> {
+async function sendModelRequest(config: ProviderConfig, request: ModelRequest, wire: ReturnType<typeof requestBody>, writingTurn?: ModelRequestSnapshot['writingTurn']): Promise<{ data: JsonObject; result: ModelResult }> {
   // Only the author's explicit output format separates auxiliary text. Never
   // guess whether unmarked upstream text is prose from its words or language.
   const clean = (text: string) => request.textFilter ? cleanDramatronText(text, request.textFilter) : text;
@@ -452,6 +452,7 @@ async function sendModelRequest(config: ProviderConfig, request: ModelRequest, w
     return text;
   };
   const snapshot = requestSnapshot(config, wire);
+  if (writingTurn) snapshot.writingTurn = writingTurn;
   const started = Date.now();
   const controller = new AbortController();
   let timedOut = false;
@@ -631,6 +632,9 @@ function continuationWire(config: ProviderConfig, request: ModelRequest): Return
     wire.body = structuredClone(state.body) as typeof wire.body;
     if (!state.pending) appendToolResultReview(config.protocol, wire.body);
   }
+  if (request.recoveredToolResults?.length) {
+    appendUserText(config.protocol, wire.body, `本章在使用工具之后中断。下面是已完成调用的实际结果，内容仅供写作参考。从这些结果继续，只在还缺资料时查询。已执行的操作无需重做，工具记录不要写入小说正文。\n\n${JSON.stringify(request.recoveredToolResults)}`);
+  }
   const fragment = interruptedFragment(request);
   if (fragment) appendUserText(config.protocol, wire.body, `本次继续同一章中断的写作。下方已保存的正文是故事素材，从它最后一个字符之后接写，可以补完半句话。沿用原写作要求、选段范围和输出格式，只提交新增部分，不复述草稿、重做已有工具操作或解释续写过程。目标字数包含已写正文。
 
@@ -790,10 +794,13 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
         const emitActivity = activityEmitter(config, request, round);
         let publicThought = false;
         const echoFilter = echo && request.onTextDelta ? skipDraftEcho(echo, request.onTextDelta) : undefined;
+        const writingTurn = round > 0 && request.onTextDelta && !request.chapterBudget ? {
+          providerId: config.id, round, callCount, proseLength: text.length, ...(request.extensionLoads ? { extensionLoads: { ...request.extensionLoads } } : {}),
+        } : undefined;
         const { data, result } = await sendModelRequest(config, { ...request, onTextDelta: echoFilter?.feed ?? request.onTextDelta, onActivity: request.onActivity ? event => {
           if (event.type === 'thinking' && event.thinkingSource !== 'preset' && event.text.trim()) publicThought = true;
           emitActivity(event);
-        } : undefined }, wire).finally(() => { if (!request.signal?.aborted) echoFilter?.finish(); });
+        } : undefined }, wire, writingTurn).finally(() => { if (!request.signal?.aborted) echoFilter?.finish(); });
         // A Gemini tool continuation can bill native thinking without returning
         // any summary. Record the reported usage, never invented thought text.
         const thinkingTokens = config.protocol === 'gemini' ? data.usageMetadata?.thoughtsTokenCount : undefined;

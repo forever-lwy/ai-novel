@@ -231,6 +231,17 @@ const modelServer = createServer(async (req, res) => {
       } else { frame({ reasoning_content: 'POST_PLANNING_AFTER_TOOL：确认后续安排已经提交。' }); frame({ content: 'POST_PLANNING_ACK：后续规划完成。' }); frame({}, 'stop'); }
       res.end(frames.join('') + 'data: [DONE]\n\n'); return;
     }
+    if (body.model === 'e2e-tool-only-520') {
+      const attempt = modelRequestsByModel[modelName];
+      if (attempt === 3) { res.writeHead(520); res.end('fixture gateway error'); return; }
+      const returned = body.messages.filter(message => message.role === 'tool').map(message => message.tool_call_id);
+      if (attempt > 3 && returned.join(',') !== 'directory,search') { res.writeHead(400); res.end('missing prior tool results'); return; }
+      const message = attempt <= 2 ? { content: '', tool_calls: [{ type: 'function', id: attempt === 1 ? 'directory' : 'search', function: {
+        name: attempt === 1 ? 'list_text_files' : 'search_text', arguments: attempt === 1 ? '{}' : '{"keywords":["原文"]}',
+      } }] } : { content: '他读完手里的信，推开了门。' };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message, finish_reason: attempt <= 2 ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 5 } })); return;
+    }
     if (body.model === 'e2e-inline-control' || body.model === 'e2e-resume-draft') {
       const attempt = modelRequestsByModel[modelName];
       res.writeHead(200, { 'content-type': 'text/event-stream' });

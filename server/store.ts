@@ -150,6 +150,11 @@ export class Store {
   }
   close() { this.db.close(); }
   listWritingActivities(jobId: string): WritingActivity[] { return this.db.prepare('SELECT data FROM job_writing_activities WHERE job_id=? ORDER BY rowid').all(jobId).map(row => parse<WritingActivity>(row.data)); }
+  hasWritingToolResults(jobId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM job_writing_activities WHERE job_id=?
+      AND json_extract(data,'$.kind')='tool' AND json_extract(data,'$.name')<>''
+      AND json_extract(data,'$.status') IN ('completed','failed') AND json_type(data,'$.result') IS NOT NULL LIMIT 1`).get(jobId));
+  }
   clearWritingActivities(jobId: string) { this.db.prepare('DELETE FROM job_writing_activities WHERE job_id=?').run(jobId); }
   recordWritingActivity(jobId: string, event: ModelActivityEvent, redact?: (text: string) => string, attemptStart = 0): WritingActivity | undefined {
     const row = this.db.prepare('SELECT data FROM job_writing_activities WHERE job_id=? AND activity_id=?').get(jobId, event.id);
@@ -997,10 +1002,12 @@ export class Store {
       if (!owner || owner.kind !== 'generate' || owner.payload.mode !== 'rpg' || owner.payload.generatedChapterId !== choice.chapterId || state.chapters.at(-1)?.id !== choice.chapterId) throw new HttpError('备份章末选择关联无效');
     }
     for (const part of restored.importChapters) { const key = `${part.jobId}:${part.position}`; if (jobs.get(part.jobId)?.kind !== 'import' || importPositions.has(key) || part.position >= jobs.get(part.jobId)!.total) throw new HttpError('备份导入章节关联无效'); importPositions.add(key); }
+    const jobsWithTools = new Set(restored.writingActivities.filter(entry => entry.activities.some(activity => activity.kind === 'tool' && activity.result !== undefined)).map(entry => entry.jobId));
     for (const job of restored.jobs) {
-      if (job.payload.rpgContinuation) {
-        const previous = (job.payload.rpgLookupAliases ?? {}) as Record<string, string>;
-        job.payload.rpgLookupAliases = { ...Object.fromEntries(Object.entries(previous).map(([oldId, target]) => [oldId, map.get(target) ?? (Object.hasOwn(sourceIdMap, target) ? sourceIdMap[target] : target)])), ...Object.fromEntries(map), ...sourceIdMap };
+      if (job.payload.rpgContinuation || job.kind === 'generate' && !job.payload.generatedChapterId && jobsWithTools.has(job.id) && ['queued', 'running', 'paused', 'failed'].includes(job.status)) {
+        const field = job.payload.rpgContinuation ? 'rpgLookupAliases' : 'writingLookupAliases';
+        const previous = (job.payload[field] ?? {}) as Record<string, string>;
+        job.payload[field] = { ...Object.fromEntries(Object.entries(previous).map(([oldId, target]) => [oldId, map.get(target) ?? (Object.hasOwn(sourceIdMap, target) ? sourceIdMap[target] : target)])), ...Object.fromEntries(map), ...sourceIdMap };
       }
       for (const field of ['blockIndex', 'importIndex']) if (job.payload[field] !== undefined && (!Number.isInteger(job.payload[field]) || Number(job.payload[field]) < 0)) throw new HttpError('备份任务进度无效');
       for (const field of ['generatedChapterId', 'extractChapterId', 'importCurrentChapterId', 'chapterId', 'targetChapterId', 'pendingTitleChapterId', 'placementChapterId', 'pendingCGChapterId']) if (job.payload[field] && !chapterIds.has(String(job.payload[field]))) throw new HttpError('备份任务章节不存在');
