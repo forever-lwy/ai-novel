@@ -31,6 +31,53 @@ async function openProjectSettings(page: Page, title: string) {
   return { project, settings };
 }
 
+for (const width of [1440, 390]) test(`作者仿写：上传两本、合并档案并选用写作（${width}px）`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width, height: 950 });
+  const title = `作者仿写验收 ${width}`, name = `雨亭 ${width}`;
+  const project = await (await page.request.post('/api/projects', { data: { title, mode: 'original' } })).json();
+  await page.goto('/');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByTestId('settings-page');
+  await settings.getByRole('button', { name: '仿写作者', exact: true }).click();
+  const add = settings.getByRole('button', { name: '新建作者' });
+  // A preceding viewport may already have created an author in the same fixture.
+  await expect(settings.getByLabel('作者名', { exact: true })).toBeVisible();
+  if (await settings.getByLabel('作者名', { exact: true }).inputValue()) await add.click();
+  await settings.getByLabel('作者名', { exact: true }).fill(name);
+  await settings.getByLabel('手写设定（可选）', { exact: false }).fill('手写设定用动作收尾');
+  await settings.getByRole('button', { name: '创建作者' }).click();
+  for (const [file, content, result] of [['第一本.txt', '钟声响了三次。', '短句叙事'], ['第二本.txt', '长街尽头的邮局亮起了一盏灯。', '交替使用短句和长句']]) {
+    await settings.getByLabel('上传小说（TXT / EPUB）', { exact: false }).setInputFiles({ name: file, mimeType: 'text/plain', buffer: Buffer.from(content) });
+    await settings.getByRole('button', { name: '上传并分析' }).click();
+    await expect(settings.locator('.author-analysis').first()).toHaveText(result);
+    await expect(settings.getByText(file, { exact: true })).toBeVisible();
+  }
+  await expect(settings.getByText('已纳入作者档案', { exact: true })).toHaveCount(2);
+  await expect(settings.getByLabel('手写设定（可选）', { exact: false })).toHaveValue('手写设定用动作收尾');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: testInfo.outputPath('author-library.png'), fullPage: true });
+  await settings.getByRole('button', { name: '返回作品' }).click();
+  await page.getByRole('button', { name: `打开作品 ${title}`, exact: true }).click();
+  await page.getByRole('button', { name: '开始创作', exact: true }).click();
+  const modal = page.getByRole('dialog');
+  await modal.getByLabel('仿写作者', { exact: true }).selectOption({ label: name });
+  await modal.getByLabel('章节标题（可选）', { exact: true }).fill('门前的雨');
+  await page.screenshot({ path: testInfo.outputPath('author-selection.png') });
+  await modal.getByRole('button', { name: '开始生成', exact: true }).click();
+  await expect.poll(async () => {
+    const state = (await (await page.request.get(`/api/branches/${project.mainBranchId}`)).json()).state;
+    return state.chapters[0]?.status;
+  }).toBe('ready');
+  await page.reload();
+  await page.getByRole('button', { name: `打开作品 ${title}`, exact: true }).click();
+  await expect(page.getByText('雨停了。他把伞递过去，等她走远才转身关门。', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: '继续创作', exact: true }).click();
+  await expect(modal.getByLabel('仿写作者', { exact: true }).locator('option:checked')).toHaveText(name);
+  await modal.getByLabel('仿写作者', { exact: true }).selectOption('');
+  await expect(modal.getByLabel('仿写作者', { exact: true })).toHaveValue('');
+});
+
 for (const scope of ['global', 'project'] as const) test(`任务模型切换保留参数与新默认值（${scope}）`, async ({ page }, testInfo) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: scope === 'global' ? 1440 : 390, height: 1000 });

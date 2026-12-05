@@ -11,7 +11,7 @@ export function readProjectSettings(db: DatabaseSync, projectId: string): Projec
   const row = db.prepare('SELECT revision,data FROM project_settings WHERE project_id=?').get(projectId);
   if (!row) return { revision: '0', overrides: {} };
   const overrides: ProjectSettingsOverrides = JSON.parse(String(row.data));
-  if (overrides.promptTemplates && !overrides.promptTemplates.presets.recall) overrides.promptTemplates = validatePromptTemplates(overrides.promptTemplates);
+  if (overrides.promptTemplates && (!overrides.promptTemplates.presets.recall || !overrides.promptTemplates.presets.authorStyle)) overrides.promptTemplates = validatePromptTemplates(overrides.promptTemplates);
   return { revision: String(row.revision), overrides };
 }
 

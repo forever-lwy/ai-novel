@@ -21,9 +21,11 @@ type Naming = { kind: 'preset' | 'block' | 'import'; operation: 'create' | 'copy
   imported?: { task: PromptScope; templates: PromptTemplateSettings; presetId: string; generalPresetId?: string; generalName?: string } };
 
 function sampleValue(task: PromptTask, key: string) {
+  if (task === 'authorStyle' && key === 'sourceText') return '分析这本小说的写作特点。\n\n小说正文片段\n雨住了。信使拧干袖口，才把敲门的手抬起来。';
   if (task === 'recall' && key === 'sourceText') return '';
   if (task === 'extraction' && key === 'context') return '名称对照（仅用于统一称呼，不是新增事实的证据）：[{"kind":"character","name":"林舟","aliases":[]}]\n尚未揭晓的伏笔索引（不可据此推断答案）：[]';
   const samples: Record<string, string> = {
+    authorStyle: '',
     mode: 'original', title: '雾港来信', projectTitle: '雾港来信', premise: '一位年轻的信使在封港前收到一封寄给失踪船长的信。',
     instruction: '让信使在码头发现第一个线索，注意环境描写，暂时不要揭晓船长的去向。', maxWords: '1500',
     recallCandidates: '[{"key":"sample-letter","collection":"story","title":"船长的来信","summary":"信使见过船长使用的蓝色火漆。"}]', rpgContext: '', maxChapters: '',
@@ -56,7 +58,7 @@ function sampleValue(task: PromptTask, key: string) {
   return readable[key as keyof typeof readable] ?? samples[key] ?? `示例${key}`;
 }
 
-export function PromptTemplatesPanel({ settings, onChange, disabled = false, embedded = false }: { settings: Settings; onChange: (settings: Settings) => void; disabled?: boolean; embedded?: boolean }) {
+export function PromptTemplatesPanel({ settings, onChange, disabled = false, embedded = false, projectScope = false }: { settings: Settings; onChange: (settings: Settings) => void; disabled?: boolean; embedded?: boolean; projectScope?: boolean }) {
   const [task, setTask] = useState<PromptScope>('writing');
   const [generalPreviewTask, setGeneralPreviewTask] = useState<PromptTask>('writing');
   const [actionError, setActionError] = useState('');
@@ -93,6 +95,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
     writing: settings.writingProviderId, extraction: settings.extractionProviderId, compression: settings.planningProviderId,
     image: settings.imageSettings?.promptProviderId || settings.planningProviderId || settings.writingProviderId,
     recall: settings.recallProviderId || settings.writingProviderId,
+    authorStyle: settings.extractionProviderId || settings.writingProviderId,
   }[previewTask];
   const protocol = protocolOverride || settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat';
   const images = normalizeImageSettings(settings.imageSettings);
@@ -209,6 +212,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
       if (disabledRef.current) return;
       const latestTemplates = currentSettings.current.promptTemplates || defaultPromptTemplates();
       const imported = preparePromptImport(text, latestTemplates);
+      if (projectScope && imported.kind === 'preset' && imported.task === 'authorStyle') throw new Error('请在全局设置中导入作者文风分析预设。');
       setActionError(''); setFeedback('');
       if (imported.kind === 'collection') { setCollectionImport(imported.templates); return; }
       setNaming({ kind: 'import', operation: 'import', name: promptPresetList(imported.templates, imported.task).find(value => value.id === imported.presetId)!.name, imported });
@@ -224,7 +228,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   const resetDefaultId = resetTarget?.presetId === preset.id && scopeDefaults.some(value => value.id === resetTarget.defaultId) ? resetTarget.defaultId : scopeDefaults.find(value => value.id === preset.id)?.id ?? (task === 'general' ? scopeDefaults.find(value => value.textFilter === preset.textFilter)?.id : undefined) ?? scopeDefaults[0].id;
   const body = <div className="prompt-templates-body form-stack">
     <p className="hint">原文召回默认跟随当前通用预设。正文、提取、压缩和生图的 v5 预设搭配“通用综合 v3 · 清晰分区”。可为每个任务另选通用预设，修改后点击“保存设置”生效。</p>
-      <div className="prompt-task-tabs" role="tablist" aria-label="提示词任务">{promptScopes.map(value => <button type="button" key={value} role="tab" aria-selected={task === value} className={task === value ? 'active' : ''} disabled={disabled} onClick={() => selectTask(value)}>{promptScopeLabels[value]}</button>)}</div>
+      <div className="prompt-task-tabs" role="tablist" aria-label="提示词任务">{promptScopes.filter(value => !projectScope || value !== 'authorStyle').map(value => <button type="button" key={value} role="tab" aria-selected={task === value} className={task === value ? 'active' : ''} disabled={disabled} onClick={() => selectTask(value)}>{promptScopeLabels[value]}</button>)}</div>
       <div className="row wrap" aria-label="提示词导入导出">
         <button type="button" className="button secondary small" disabled={disabled} onClick={() => fileInput.current?.click()}><Upload size={14} />导入预设或任务提示词</button>
         <button type="button" className="button secondary small" disabled={disabled || !!validationError} onClick={() => exportPreset()}><Download size={14} />导出当前提示词预设</button>
@@ -249,7 +253,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
             <div className="form-grid"><label>块名称<input aria-label={`提示词块 ${index + 1} 名称`} maxLength={100} value={block.name} disabled={disabled} onChange={event => updateBlock(block.id, { name: event.target.value })} /></label><label>消息角色{block.slot ? <input aria-label={`提示词块 ${index + 1} 角色`} value="保留任务各块角色" readOnly disabled /> : <select aria-label={`提示词块 ${index + 1} 角色`} value={block.role} disabled={disabled} onChange={event => updateBlock(block.id, { role: event.target.value as PromptBlock['role'] })}>{Object.entries(roleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}</label></div>
             {task === 'writing' && <fieldset className="prompt-block-modes"><legend>适用写作模式</legend><label className="checkbox"><input type="checkbox" aria-label={`提示词块 ${index + 1} 所有写作模式`} checked={!block.modes?.length} disabled={disabled} onChange={event => updateBlock(block.id, { modes: event.target.checked ? undefined : ['original'] })} />所有写作模式</label>{modes.map(mode => <label className="checkbox" key={mode}><input type="checkbox" aria-label={`提示词块 ${index + 1} 适用于 ${modeLabels[mode]}`} checked={!block.modes?.length || block.modes.includes(mode)} disabled={disabled || !block.modes?.length} onChange={event => setBlockMode(block, mode, event.target.checked)} />{modeLabels[mode]}</label>)}</fieldset>}
             {!block.slot && <label>块用途<select aria-label={`提示词块 ${index + 1} 用途`} disabled={disabled} value={block.feature ?? 'normal'} onChange={event => updateBlock(block.id, { feature: event.target.value === 'normal' ? undefined : event.target.value as PromptFeature })}><option value="normal">普通提示词块</option>{Object.entries(featureLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
-            {task === 'general' && !block.slot && <label>适用任务<select aria-label={`提示词块 ${index + 1} 适用任务`} disabled={disabled} value={block.tasks?.length === 1 ? block.tasks[0] : 'all'} onChange={event => updateBlock(block.id, { tasks: event.target.value === 'all' ? undefined : [event.target.value as PromptTask] })}><option value="all">全部任务</option>{promptTasks.map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}
+            {task === 'general' && !block.slot && <label>适用任务<select aria-label={`提示词块 ${index + 1} 适用任务`} disabled={disabled} value={block.tasks?.length === 1 ? block.tasks[0] : 'all'} onChange={event => updateBlock(block.id, { tasks: event.target.value === 'all' ? undefined : [event.target.value as PromptTask] })}><option value="all">全部任务</option>{promptTasks.filter(value => !projectScope || value !== 'authorStyle').map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}
             {block.feature === 'snow' && <p className="hint">原作者说明：请把附带示例换成自己的普通长文本，至少 7000 token；不要使用成人内容或广泛复用的片段。此块不展开变量，按原文发送并计入上下文长度，不会自动裁剪。</p>}
             {block.feature?.startsWith('cot-') && <p className="hint">三段与单段互斥；三段为原预设默认，单段为格式稳定的替代。默认仅用于正文写作。</p>}
             {block.feature?.startsWith('defense-') && <p className="hint">普通与牢大是互斥替代，原预设默认均关闭。工具通道、工具提交或原生 JSON Schema 模式会跳过这些尾段，最终预览显示实际生效内容。</p>}
@@ -267,7 +271,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
         </div></details>
         <details className="prompt-inner-fold" open><summary>最终发送预览 · 使用示例素材</summary><div className="form-stack">
           <p className="hint">按实际发送流程展开全部提示词，包括 JSON 格式要求、写作阶段和所选场景的附加规则，不调用模型。这里使用可编辑的示例素材；实际任务会换成对应作品资料。RPG 展示新章首轮，后续真实问答及工具返回可在每轮请求诊断中查看。</p>
-          <div className="form-grid">{task === 'general' && <label>预览搭配的任务<select aria-label="预览搭配的任务" value={generalPreviewTask} onChange={event => setGeneralPreviewTask(event.target.value as PromptTask)}>{promptTasks.map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}<label>预览接口协议<select aria-label="预览接口协议" value={protocolOverride} onChange={event => setProtocolOverride(event.target.value as ProviderProtocol | '')}><option value="">跟随任务模型（{protocolLabels[settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat']}）</option>{Object.entries(protocolLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
+          <div className="form-grid">{task === 'general' && <label>预览搭配的任务<select aria-label="预览搭配的任务" value={generalPreviewTask} onChange={event => setGeneralPreviewTask(event.target.value as PromptTask)}>{promptTasks.filter(value => !projectScope || value !== 'authorStyle').map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}<label>预览接口协议<select aria-label="预览接口协议" value={protocolOverride} onChange={event => setProtocolOverride(event.target.value as ProviderProtocol | '')}><option value="">跟随任务模型（{protocolLabels[settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat']}）</option>{Object.entries(protocolLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
           {previewRpg && <fieldset className="form-stack"><legend>RPG 示例资料</legend><label>角色来源<select aria-label="示例 RPG 角色来源" value={rpgSample.character.kind} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, kind: event.target.value as 'original' | 'existing' } }))}><option value="original">原创角色</option><option value="existing">已有角色</option></select></label><label>角色姓名<input aria-label="示例 RPG 角色姓名" value={rpgSample.character.name} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, name: event.target.value } }))} /></label><label>角色设定<textarea aria-label="示例 RPG 角色设定" value={rpgSample.character.description} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, description: event.target.value } }))} /></label><label>入场要求<textarea aria-label="示例 RPG 入场要求" value={rpgSample.entryInstruction} onChange={event => setRpgSample(value => ({ ...value, entryInstruction: event.target.value }))} /></label><label>上一章已确认的行动（无则留空）<textarea aria-label="示例 RPG 章末行动" value={chapterAnswer} onChange={event => setChapterAnswer(event.target.value)} /></label></fieldset>}
           <details className="prompt-example-values"><summary>编辑示例变量</summary><div className="form-stack">{promptVariables[previewTask].map(variable => <label key={variable.key}>{variable.label} <code>{`{{${variable.key}}}`}</code>{variable.key === 'mode' ? <select aria-label={`示例变量 ${variable.key}`} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))}>{modes.map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select> : <textarea aria-label={`示例变量 ${variable.key}`} rows={2} placeholder={variable.key === 'maxChapters' ? String(taskSettings.recall.maxChapters) : undefined} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))} />}</label>)}</div></details>
           {previewError ? <Notice error={previewError} /> : !preview ? <p className="hint" role="status">正在编排完整预览…</p> : <>

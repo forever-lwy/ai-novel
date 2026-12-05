@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../server/store.js';
+import { AuthorLibrary } from '../server/authors.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { buildApp } from '../server/app.js';
 import { buildWritingContext } from '../server/writing-context.js';
@@ -28,6 +29,47 @@ function start(ctx: ReturnType<typeof harness>, extra: Record<string, unknown> =
 function readyChapter(store: Store, branchId: string, text: string) { let view = store.saveChapter(branchId, { baseRevisionId: store.getBranch(branchId).revisionId, title: '旧章节', text }); const id = view.state.chapters.at(-1)!.id; view = store.applyExtraction(branchId, view.branch.revisionId, id, { ...extraction(), summary: `${text}的完整剧情摘要。` }, true); return view; }
 
 describe('streaming prose, detached extraction and regeneration', () => {
+  it('freezes the selected author at enqueue, inherits updates on new chapters, and preserves the choice across backup, forks and opt-out', async () => {
+    const models = mockModels(); const ctx = harness(models);
+    const authors = new AuthorLibrary(ctx.store.db, settings);
+    const author = authors.create({ name: '廊下客', guidance: '原先的叙述口吻' });
+    const empty = authors.create({ name: '空档案', guidance: '' });
+    expect(() => start(ctx, { authorId: empty.id })).toThrow('还没有写作设定');
+    const first = start(ctx, { authorId: author.id });
+    authors.edit(author.id, { name: author.name, revision: author.revision, guidance: '新的叙述口吻' });
+    async function finish(id: string, branchId: string) {
+      expect((await terminal(ctx.engine, id)).status).toBe('completed');
+      await until(() => ctx.engine.listJobs().filter(job => job.branchId === branchId), jobs => jobs.every(job => job.status === 'completed'));
+    }
+    await finish(first.id, first.branchId);
+    const requests = vi.mocked(models.generateText).mock.calls;
+    expect(requests[0][1].prompt).toContain('原先的叙述口吻'); expect(requests[0][1].prompt).not.toContain('新的叙述口吻');
+    expect(ctx.store.state(first.branchId).writingAuthor?.guidance).toBe('原先的叙述口吻');
+    const inherited = start(ctx); await finish(inherited.id, inherited.branchId);
+    expect(requests[1][1].prompt).toContain('新的叙述口吻');
+    expect(vi.mocked(models.generateStructured).mock.calls.every(([, req]) => !req.prompt.includes('叙述口吻'))).toBe(true);
+    const backup = ctx.store.exportProject(ctx.project.id);
+    const restoredStore = new Store(mkdtempSync(join(tmpdir(), 'novel-restored-author-'))); stores.push(restoredStore);
+    const restored = restoredStore.restoreProject(backup);
+    const restoredEngine = new StoryEngine(restoredStore, settings, models); engines.push(restoredEngine); restoredEngine.start();
+    const copy = restoredEngine.enqueue(restored.mainBranchId, 'generate', { baseRevisionId: restoredStore.getBranch(restored.mainBranchId).revisionId, mode: 'continuation', instruction: '续写', title: '归来' });
+    expect((await terminal(restoredEngine, copy.id)).status).toBe('completed');
+    expect(requests[2][1].prompt).toContain('新的叙述口吻');
+    const rewrite = start(ctx, { mode: 'rewrite', chapterId: ctx.store.state(first.branchId).chapters.at(-1)!.id, authorId: null });
+    await finish(rewrite.id, rewrite.branchId);
+    expect(rewrite.branchId).not.toBe(first.branchId);
+    expect(requests[3][1].prompt).not.toContain('叙述口吻');
+    expect(ctx.store.state(rewrite.branchId).writingAuthor).toBeUndefined();
+    expect(ctx.store.state(first.branchId).writingAuthor?.id).toBe(author.id);
+    await until(() => restoredEngine.listJobs(), jobs => jobs.every(job => job.status === 'completed'));
+    const cleared = restoredEngine.enqueue(copy.branchId, 'generate', { baseRevisionId: restoredStore.getBranch(copy.branchId).revisionId, mode: 'original', authorId: null, instruction: '换个口吻', title: '另一章' });
+    expect((await terminal(restoredEngine, cleared.id)).status).toBe('completed');
+    await until(() => restoredEngine.listJobs(), jobs => jobs.every(job => job.status === 'completed'));
+    const earlier = restoredStore.state(copy.branchId).chapters[0];
+    const regenerated = restoredEngine.enqueue(copy.branchId, 'generate', { baseRevisionId: restoredStore.getBranch(copy.branchId).revisionId, mode: 'original', regenerate: true, chapterId: earlier.id, authorId: author.id, instruction: '重写这一章', title: '修订' });
+    expect((await terminal(restoredEngine, regenerated.id)).status).toBe('completed');
+    expect(requests.at(-1)![1].prompt).toContain('原先的叙述口吻');
+  });
   const roundSnapshot = (): ModelRequestSnapshot => ({ protocol: 'openai-chat', model: 'writer', url: 'http://unused.invalid/chat/completions', method: 'POST', headers: {}, body: '{}', startedAt: new Date().toISOString(), timeoutMs: 1000, stream: true });
 
   it.each([0, 1, 5])('uses configured tool rounds and %s recent complete chapters in the actual writing request', async recentChapterCount => {

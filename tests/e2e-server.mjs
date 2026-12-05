@@ -16,6 +16,7 @@ if (!existsSync(join(staticDir, 'index.html'))) throw new Error('请先 npm run 
 const dataDir = mkdtempSync(join(tmpdir(), 'ai-novel-browser-'));
 
 function fixtureReply(system, prompt) {
+  if (system.includes('以所选作者的创作身份撰写本章') && prompt.includes('交替使用短句和长句') && prompt.includes('手写设定用动作收尾')) return '雨停了。他把伞递过去，等她走远才转身关门。';
   if (system.includes('独立的插画定位任务')) {
     const scenes = JSON.parse(prompt.split('# 待定位的插画\n')[1].split('\n\n# 本章正文')[0]);
     const paragraphs = [...prompt.matchAll(/^\[(\d+)\] (.+)$/gm)];
@@ -121,11 +122,18 @@ const modelServer = createServer(async (req, res) => {
     const taskMessages = archivedMessages?.length ? archivedMessages : body.messages || [];
     const system = taskMessages.filter(message => message.role === 'system').map(message => message.content).join('\n');
     const prompt = taskMessages.filter(message => message.role === 'user').map(message => message.content).join('\n');
-    if (system.includes('# 召回结果\n')) {
-      const candidates = JSON.parse(prompt.split('# 可额外召回的原文章节目录\n')[1].split('\n')[0]);
-      const limit = Number(system.match(/最多 (\d+) 章/)?.[1] || 0);
-      const selected = candidates.filter(chapter => chapter.title.includes('遥远')).slice(0, limit);
-      const text = JSON.stringify({ chapterKeys: selected.map(chapter => chapter.key) });
+    if (system.includes('# 召回结果\n') || system.includes('# 作者文风分析')) {
+      let text;
+      if (system.includes('# 作者文风分析')) {
+        const profile = prompt.includes('已有作者档案\n短句叙事') && prompt.includes('新增小说的写作特点\n长句抒情') ? '交替使用短句和长句'
+          : prompt.includes('钟声响了三次') ? '短句叙事' : prompt.includes('长街尽头的邮局') ? '长句抒情' : '';
+        text = JSON.stringify({ profile });
+      } else {
+        const candidates = JSON.parse(prompt.split('# 可额外召回的原文章节目录\n')[1].split('\n')[0]);
+        const limit = Number(system.match(/最多 (\d+) 章/)?.[1] || 0);
+        const selected = candidates.filter(chapter => chapter.title.includes('遥远')).slice(0, limit);
+        text = JSON.stringify({ chapterKeys: selected.map(chapter => chapter.key) });
+      }
       modelRequests++; modelRequestsByModel[body.model] = (modelRequestsByModel[body.model] || 0) + 1;
       res.writeHead(200, { 'content-type': 'application/json' });
       const sink = body.tools?.[0]?.function;

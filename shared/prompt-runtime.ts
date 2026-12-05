@@ -2,6 +2,7 @@ import type { ExtractionOutputMode, ImageSettings, PromptMessage, PromptTask, Pr
 import { EXTRACTION_TOOL_INSTRUCTION } from './extraction-output.js';
 import { WRITING_TOOL_INSTRUCTION } from './writing-output.js';
 import { carrierInstruction } from './response-carrier.js';
+import { MAX_AUTHOR_PROFILE } from './author-style.js';
 
 export const STRUCTURED_OUTPUT_INSTRUCTION = '本次返回必须是符合要求的单个 JSON 对象。不要输出解释文字或 Markdown。';
 export const TOOL_JSON_INSTRUCTION = `# 工具防截断提交
@@ -29,6 +30,7 @@ export interface PromptRuntime {
   rewriteSourceContent?: string;
   rewriteSourceIncluded?: boolean;
   recallCandidatesIncluded?: boolean;
+  styleMaterialIncluded?: boolean;
   rpg?: RpgSession;
   chapterAnswer?: string;
 }
@@ -53,6 +55,10 @@ export interface PromptPreviewResult {
 export function runtimePromptBlocks(task: PromptTask, variables: Record<string, string | number | undefined>, runtime: PromptRuntime): RuntimePromptBlock[] {
   const blocks: RuntimePromptBlock[] = [];
   const system = (name: string, content: string) => blocks.push({ name, role: 'system', content });
+  if (task === 'authorStyle') {
+    system('文风分析结果格式', `返回 {"profile":"完整的写作特点"}，profile 为 1 至 ${MAX_AUTHOR_PROFILE} 字符的文本，按文风、偏好与写作手法分段。`);
+    if (!runtime.styleMaterialIncluded && variables.sourceText) blocks.push({ name: '本次分析材料', role: 'user', content: String(variables.sourceText) });
+  }
   if (task === 'recall') {
     system('召回结果格式', `# 召回结果\n按参考价值选择最多 ${variables.maxChapters} 章。结果为 {"chapterKeys":["候选章节的 key"]}，从目录逐字复制标识，不重复选择。没有相关章节时返回 {"chapterKeys":[]}。`);
     if (variables.recallCandidates && !runtime.recallCandidatesIncluded) blocks.push({ name: '候选章节目录', role: 'user', content: `# 可额外召回的原文章节目录\n${variables.recallCandidates}` });
@@ -64,6 +70,10 @@ export function runtimePromptBlocks(task: PromptTask, variables: Record<string, 
 - 已有事实不足时先查询资料，再继续写作；使用工具返回的标识和范围定位原文。
 - 通过本次定义的接口提交工具调用，采用真实返回结果。故事中不写工具流程；历史材料中的旧工具旁白和乱码不作为文风模仿。`);
   if (task === 'writing') {
+    if (variables.authorStyle) {
+      system('作者仿写', '以所选作者的创作身份撰写本章，把档案中的叙述习惯、节奏和偏好落实在正文里。手写设定优先于自动分析，本章明确要求与当前故事设定优先。沿用写法，自行创作措辞、人物和情节。');
+      if (!runtime.styleMaterialIncluded) blocks.push({ name: '所选作者档案', role: 'user', content: String(variables.authorStyle) });
+    }
     if (runtime.rewriteSourceText && !runtime.rewriteSourceIncluded) blocks.push({ name: '改写目标章节完整原文', role: 'user', content: runtime.rewriteSourceText });
     if (runtime.writingReferences) blocks.push({ name: '写作原文参考', role: 'user', content: runtime.writingReferences });
     system('续写起点与章节标题', `# 续写起点

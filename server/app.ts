@@ -19,6 +19,7 @@ import { validateImageParameters } from './image-provider.js';
 import { parseNovel } from './importer.js';
 import { registerImportRuleRoutes } from './import-rules.js';
 import { registerChapterTitleRoutes } from './chapter-titles.js';
+import { AuthorLibrary, registerAuthorRoutes } from './authors.js';
 import { generateText, redactKnownSecrets, redactModelPayload, validateProviderOptions } from './providers.js';
 import { listProviderModels } from './model-catalog.js';
 import { SettingsStore, tokenHash, normalizeSettings, hasUrlCredentials } from './security.js';
@@ -66,6 +67,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
   const images = new ImageService(store, projectId => settings.get(projectId));
   const extensions = new ExtensionService(settings, dataDir);
   const engine = new StoryEngine(store, projectId => settings.get(projectId), undefined, images, extensions);
+  const authors = new AuthorLibrary(store.db, () => settings.get());
   store.db.exec(`CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, filename TEXT NOT NULL, format TEXT NOT NULL, chapter_count INTEGER NOT NULL, created_at TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, preview TEXT NOT NULL, storage_name TEXT NOT NULL)`);
   const app = Fastify({ logger: options.logger ? { serializers: { req: safeRequestLog }, redact: ['req.headers.cookie', 'req.headers.authorization'] } : false,
     bodyLimit: 2 * 1024 * 1024, requestTimeout: 120_000, keepAliveTimeout: 15_000, maxRequestsPerSocket: 100, trustProxy: config.trustedProxies });
@@ -126,8 +128,8 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
     if (!valid) { reply.clearCookie('session', { path: '/' }); fail('请先登录。', 401); }
     if (!traffic.accept(request.ip)) fail('请求过于频繁，请稍后重试。', 429);
     if (path.endsWith('/search') && !searches.accept(request.ip)) fail('搜索过于频繁，请稍后重试。', 429);
-    if (['/api/restore', '/api/projects/:id/import', '/api/projects/:id/backup'].includes(path) && !imports.accept(request.ip)) fail('备份或导入操作过于频繁，请稍后重试。', 429);
-    if (['/api/settings/models', '/api/settings/test', '/api/sources/:id/generate-rule', '/api/sources/:id/chapter-titles/preview', '/api/branches/:id/chapter-titles/preview'].includes(path) && !models.accept(request.ip)) fail('模型操作过于频繁，请稍后重试。', 429);
+    if (['/api/restore', '/api/projects/:id/import', '/api/projects/:id/backup', '/api/authors/:id/books'].includes(path) && !imports.accept(request.ip)) fail('备份或导入操作过于频繁，请稍后重试。', 429);
+    if (['/api/authors/:id/books/:bookId/retry', '/api/settings/models', '/api/settings/test', '/api/sources/:id/generate-rule', '/api/sources/:id/chapter-titles/preview', '/api/branches/:id/chapter-titles/preview'].includes(path) && !models.accept(request.ip)) fail('模型操作过于频繁，请稍后重试。', 429);
   });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof z.ZodError) return reply.status(400).send({ error: error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('；') });
@@ -140,6 +142,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
   app.get('/api/health', async () => ({ ok: true }));
   registerAuthRoutes(app, { settings, store, secureCookies: config.secureCookies, loginAttempts: options.rateLimits?.login });
   registerExtensionRoutes(app, extensions);
+  registerAuthorRoutes(app, authors);
   const cleanup = new DataCleanupService(store, settings, () => engine.activeJobIds(), error => app.log.error(error, '自动数据清理未完成，数据事务已回滚'));
   registerDataCleanupRoutes(app, cleanup);
   const param = (req: any, key = 'id'): string => z.string().min(1).max(100).parse(req.params[key]);
@@ -296,7 +299,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
     });
     return job;
   });
-  app.post('/api/branches/:id/generate', async request => { const b = z.object({ baseRevisionId: revision, mode, instruction: z.string().max(30000), title: z.string().max(500).optional(), branchName: z.string().trim().min(1).max(200).optional(), chapterId: z.string().optional(), selection: z.object({ start: z.number().int().nonnegative(), end: z.number().int().positive() }).optional(), maxWords: z.number().int().min(100).max(20000).optional(), regenerate: z.boolean().optional(), discardBackground: z.boolean().optional(), rpg: rpgSetupSchema.optional() }).parse(request.body); return engine.enqueue(param(request), 'generate', b); });
+  app.post('/api/branches/:id/generate', async request => { const b = z.object({ baseRevisionId: revision, mode, instruction: z.string().max(30000), authorId: z.string().uuid().nullable().optional(), title: z.string().max(500).optional(), branchName: z.string().trim().min(1).max(200).optional(), chapterId: z.string().optional(), selection: z.object({ start: z.number().int().nonnegative(), end: z.number().int().positive() }).optional(), maxWords: z.number().int().min(100).max(20000).optional(), regenerate: z.boolean().optional(), discardBackground: z.boolean().optional(), rpg: rpgSetupSchema.optional() }).parse(request.body); return engine.enqueue(param(request), 'generate', b); });
   app.post('/api/branches/:id/extract', async request => engine.enqueue(param(request), 'extract', { baseRevisionId: base(request.body) }));
   const jobView = (job: Job): Job => ({ ...job, payload: {} });
   app.get('/api/jobs', async request => { const { projectId } = z.object({ projectId: z.string().optional() }).parse(request.query); return engine.listJobs(projectId).map(job => jobView(job)); });
@@ -335,7 +338,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
     const body = z.object({ text: z.string().min(1).max(16 * 1024 * 1024), baseRevisionId: revision }).parse(request.body);
     return jobView(engine.applyOutput(param(request), param(request, 'outputId'), body));
   });
-  app.post('/api/jobs/:id/choice', async request => { const input = z.object({ choiceId: z.string().min(1).max(100), optionId: z.string().min(1).max(100).optional(), customText: z.string().trim().min(1).max(10000).optional(), baseRevisionId: revision.optional(), branchId: z.string().min(1).optional() }).strict().parse(request.body); return jobView(engine.choose(param(request), input)); });
+  app.post('/api/jobs/:id/choice', async request => { const input = z.object({ choiceId: z.string().min(1).max(100), optionId: z.string().min(1).max(100).optional(), customText: z.string().trim().min(1).max(10000).optional(), authorId: z.string().uuid().nullable().optional(), baseRevisionId: revision.optional(), branchId: z.string().min(1).optional() }).strict().parse(request.body); return jobView(engine.choose(param(request), input)); });
   app.post('/api/jobs/:id/:action', async request => jobView(engine.action(param(request), z.enum(['pause', 'resume', 'retry', 'cancel']).parse((request.params as any).action))));
   app.get('/api/settings', async () => settings.public());
   const projectSettingsView = (projectId: string) => ({ ...readProjectSettings(store.db, projectId), global: settings.public(), effective: settings.public(projectId) });
@@ -507,7 +510,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
     await app.register(staticFiles, { root: staticDir, prefix: '/' });
     app.setNotFoundHandler((request, reply) => request.url.startsWith('/api/') ? reply.status(404).send({ error: '接口不存在。' }) : reply.sendFile('index.html'));
   }
-  app.addHook('onClose', async () => { cleanup.close(); extensions.close(); await Promise.all([engine.close(), images.close()]); store.close(); });
-  if (options.startEngine !== false) { engine.start(); cleanup.start(); }
-  return { app, store, engine, images, settings, extensions, cleanup, dataDir };
+  app.addHook('onClose', async () => { cleanup.close(); extensions.close(); await Promise.all([engine.close(), images.close(), authors.close()]); store.close(); });
+  if (options.startEngine !== false) { engine.start(); cleanup.start(); authors.start(); }
+  return { app, store, engine, images, settings, extensions, cleanup, authors, dataDir };
 }

@@ -8,7 +8,7 @@ import type { Entity, Settings } from '../shared/types.js';
 
 const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
 afterEach(async () => { for (const ctx of apps.splice(0)) await ctx.app.close(); });
-async function make() { const ctx = await buildApp({ initialPassword: 'story-password-123', dataDir: mkdtempSync(join(tmpdir(), 'ai-novel-api-')), startEngine: false }); apps.push(ctx); return ctx; }
+async function make(rateLimits?: { imports?: number }) { const ctx = await buildApp({ initialPassword: 'story-password-123', dataDir: mkdtempSync(join(tmpdir(), 'ai-novel-api-')), startEngine: false, rateLimits }); apps.push(ctx); return ctx; }
 async function login(ctx: Awaited<ReturnType<typeof buildApp>>) {
   const response = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'story-password-123' } });
   expect(response.statusCode).toBe(200);
@@ -19,6 +19,32 @@ function form(filename: string, contents: string | Buffer) {
   return { headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n`), Buffer.from(contents), Buffer.from(`\r\n--${boundary}--\r\n`)]) };
 }
 describe('HTTP boundaries and persistence', () => {
+  it('keeps author uploads private and independent of project sources, and rejects duplicate books and stale edits', async () => {
+    const ctx = await make({ imports: 10 }); const cookies = { session: await login(ctx) };
+    expect((await ctx.app.inject({ url: '/api/authors' })).statusCode).toBe(401);
+    const create = async (name: string) => (await ctx.app.inject({ method: 'POST', url: '/api/authors', cookies, payload: { name } })).json();
+    const author = await create('笔名甲'); const other = await create('笔名乙');
+    const path = `/api/authors/${author.id}`;
+    const upload = (filename: string, content: string | Buffer) => ctx.app.inject({ method: 'POST', url: `${path}/books`, cookies, ...form(filename, content) });
+    const bytes = Buffer.from('\uFEFF一句。\r\n又一句。');
+    const response = await upload('sample.txt', bytes);
+    expect(response.statusCode).toBe(200);
+    const [book] = response.json().books;
+    expect(book).toMatchObject({ filename: 'sample.txt', status: 'queued', total: 8, processed: 0 });
+    expect((await upload('renamed.txt', '一句。\n又一句。')).statusCode).toBe(409);
+    expect((await upload('wrong.pdf', '文本')).statusCode).toBe(400);
+    expect((await upload('blank.txt', '\n')).statusCode).toBe(400);
+    const file = `${path}/books/${book.id}/file`;
+    expect((await ctx.app.inject({ url: file })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ url: file.replace(author.id, other.id), cookies })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ url: file, cookies })).rawPayload).toEqual(bytes);
+    const edit = (name: string) => ctx.app.inject({ method: 'PUT', url: path, cookies, payload: { revision: author.revision, name, guidance: '少用副词' } });
+    expect((await edit('改名')).statusCode).toBe(200);
+    expect((await edit('迟到的编辑')).statusCode).toBe(409);
+    const options = (await ctx.app.inject({ url: '/api/authors', cookies })).json();
+    expect(options).toContainEqual({ id: author.id, name: '改名', ready: true });
+    expect((await ctx.app.inject({ url: '/api/projects', cookies })).json()).toEqual([]);
+  });
   it('gives each login a stable, non-credential browser cache namespace', async () => {
     const ctx = await make(); const session = await login(ctx);
     const first = (await ctx.app.inject({ url: '/api/auth/status', cookies: { session } })).json();

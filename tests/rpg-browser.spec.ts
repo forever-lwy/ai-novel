@@ -251,6 +251,7 @@ test('从早期章节穿越，AI 读取原作后续摘要、未来物品及指�
 
 test('整章累计字数封章，章末选择刷新恢复并只开启一次下一章', async ({ page }, testInfo) => {
   const project = await seedNovel(page, 'E2E RPG 章节预算'); const original = await branch(page, project.mainBranchId);
+  const author = await (await page.request.post('/api/authors', { data: { name: '章末换笔', guidance: '放慢相遇时的叙事节奏' } })).json();
   const config: Settings = await (await page.request.get('/api/settings')).json();
   expect((await page.request.put('/api/settings', { data: { ...config, writingModel: 'e2e-rpg-budget' } })).ok()).toBeTruthy();
   await openProject(page, project); await page.getByRole('button', { name: '穿越体验', exact: true }).click();
@@ -301,6 +302,8 @@ test('整章累计字数封章，章末选择刷新恢复并只开启一次下�
   await page.screenshot({ path: testInfo.outputPath('rpg-chapter-boundary-actions-mobile.png'), animations: 'disabled' });
   await page.setViewportSize({ width: 1440, height: 1000 }); await choice.locator('h2').scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath('rpg-chapter-boundary-desktop.png'), animations: 'disabled' });
+  await choice.getByText('下一章的仿写作者', { exact: true }).click();
+  await choice.getByLabel('仿写作者', { exact: true }).selectOption(author.id);
 
   let submitRequests = 0; let submittedBody: any; let rejectNextRefresh = false; let refreshFailures = 0;
   await page.route(`**/api/branches/${rpgBranchId}?view=author`, async route => {
@@ -316,7 +319,7 @@ test('整章累计字数封章，章末选择刷新恢复并只开启一次下�
   await expect(choice.getByLabel('你想怎么做？', { exact: true })).toHaveValue('下一章承接：先问守门人再进入东门。');
   const nextJobResponse = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes(`/jobs/${firstJob.id}/choice?view=author`) && response.ok());
   await continueButton.click(); const nextJob: Job = await (await nextJobResponse).json();
-  expect(submitRequests).toBe(2); expect(submittedBody).toMatchObject({ branchId: rpgBranchId, baseRevisionId: sealed.branch.revisionId, choiceId: chapterChoice.id });
+  expect(submitRequests).toBe(2); expect(submittedBody).toMatchObject({ authorId: author.id, branchId: rpgBranchId, baseRevisionId: sealed.branch.revisionId, choiceId: chapterChoice.id });
   expect(nextJob.id).not.toBe(firstJob.id);
   expect((await page.request.post(`/api/jobs/${firstJob.id}/choice?view=author`, { data: submittedBody })).status()).toBe(409);
   await expect(choice).toHaveCount(0); await waitReady(page, rpgBranchId, 3);
@@ -325,6 +328,7 @@ test('整章累计字数封章，章末选择刷新恢复并只开启一次下�
   await expect(page.getByRole('alert')).toContainText('下一章已经开始，最新资料暂未刷新');
   await page.screenshot({ path: testInfo.outputPath('rpg-chapter-accepted-refresh-failure.png'), animations: 'disabled' });
   const after = await branch(page, rpgBranchId); expect(after.state.rpg).not.toHaveProperty('nextChoice');
+  expect(after.state.writingAuthor).toMatchObject({ id: author.id, guidance: author.guidance });
   expect((await page.request.get(`/api/branches/${rpgBranchId}/chapters/${chapterChoice.chapterId}`)).ok()).toBeTruthy();
   expect((await (await page.request.get(`/api/branches/${rpgBranchId}/chapters/${chapterChoice.chapterId}`)).json()).text).toBe(sealedChapter.text);
   expect((await jobs(page, project.id)).filter(job => job.branchId === rpgBranchId && job.kind === 'generate')).toHaveLength(2);

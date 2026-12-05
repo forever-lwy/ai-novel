@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { listenLocalServer } from './local-server.mjs';
 import { Store } from '../server/store.js';
+import { AuthorLibrary } from '../server/authors.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { generateText } from '../server/providers.js';
 import { buildApp } from '../server/app.js';
@@ -59,9 +60,9 @@ const rawJob = (store: Store, id: string): Job => JSON.parse(String(store.db.pre
 const finished = (engine: StoryEngine, id: string) => until(() => job(engine, id), value => ['completed', 'failed', 'stale'].includes(value.status));
 const waiting = (engine: StoryEngine, id: string) => until(() => job(engine, id), value => value.status === 'paused' && Boolean(value.pendingChoice));
 const ready = (store: Store, engine: StoryEngine, branchId: string, count = 1) => until(() => store.state(branchId), state => state.chapters.length === count && state.chapters.every(chapter => chapter.status === 'ready') && !engine.listJobs().some(value => value.branchId === branchId && ['queued', 'running', 'paused'].includes(value.status)));
-function start(store: Store, engine: StoryEngine, maxWords = 100) {
+function start(store: Store, engine: StoryEngine, maxWords = 100, authorId?: string) {
   const project = store.createProject({ title: '独立章节预算测试' });
-  const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '按整章预算推进', maxWords, rpg: setup() });
+  const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '按整章预算推进', maxWords, rpg: setup(), authorId });
   return { project, queued };
 }
 function answer(store: Store, engine: StoryEngine, choice: RpgChapterChoice, extra: { branchId?: string; optionId?: string; customText?: string } = { optionId: 'bridge' }) {
@@ -70,6 +71,29 @@ function answer(store: Store, engine: StoryEngine, choice: RpgChapterChoice, ext
 }
 
 describe('RPG chapter budgets and durable chapter-boundary choices', () => {
+  it('keeps the same author within an RPG conversation and refreshes the profile when a choice starts a new chapter', async () => {
+    const service = await upstream((_body, reply, index) => respond(reply, '风'.repeat(index === 0 ? 50 : 110), ask('走哪条路？')));
+    const store = makeStore(), config = settings(service.url), ctx = engineFor(store, config);
+    const library = new AuthorLibrary(store.db, () => config);
+    const author = library.create({ name: '海潮', guidance: '旧的文风样例' });
+    const { queued } = start(store, ctx.engine, 100, author.id);
+    const paused = await waiting(ctx.engine, queued.id);
+    expect(() => ctx.engine.choose(queued.id, { choiceId: paused.pendingChoice!.id, optionId: 'bridge', authorId: null })).toThrow('同一章');
+    library.edit(author.id, { name: author.name, guidance: '更新的文风样例', revision: author.revision });
+    ctx.engine.choose(queued.id, { choiceId: paused.pendingChoice!.id, optionId: 'bridge' });
+    const state = await ready(store, ctx.engine, queued.branchId);
+    const next = answer(store, ctx.engine, state.rpg!.nextChoice!);
+    expect((await finished(ctx.engine, next.id)).status).toBe('completed');
+    expect(service.bodies.map(body => JSON.stringify(body).includes('旧的文风样例'))).toEqual([true, true, false]);
+    expect(JSON.stringify(service.bodies[2])).toContain('更新的文风样例');
+    const boundary = (await ready(store, ctx.engine, next.branchId, 2)).rpg!.nextChoice!;
+    const answerInput = { choiceId: boundary.id, optionId: 'bridge', baseRevisionId: store.getBranch(next.branchId).revisionId };
+    expect(() => ctx.engine.choose(next.id, { ...answerInput, authorId: 'missing' })).toThrow('找不到所选作者');
+    const cleared = ctx.engine.choose(next.id, { ...answerInput, authorId: null });
+    expect(() => ctx.engine.choose(next.id, { ...answerInput, authorId: null })).toThrow('已失效或已经回答');
+    expect((await finished(ctx.engine, cleared.id)).status).toBe('completed');
+    expect(JSON.stringify(service.bodies[3])).not.toContain('更新的文风样例');
+  });
   it('counts prose across choices, saves the whole final round, and retains its unanswered choice without another model request', async () => {
     const first = '客'.repeat(60), last = '桥'.repeat(70);
     const service = await upstream((_body, reply, index) => respond(reply, index ? last : first, ask(index ? '第二个未回答节点' : '第一个节点')));

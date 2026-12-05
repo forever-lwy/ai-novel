@@ -1,3 +1,5 @@
+import type { WritingAuthor } from './author-style.js';
+
 export type Mode = 'original' | 'continuation' | 'fanfiction' | 'rewrite' | 'rpg';
 export interface RpgCharacter { kind: 'original' | 'existing'; name: string; description: string; entityId?: string }
 export interface RpgSetup { character: RpgCharacter; entryChapterId?: string; entryInstruction?: string }
@@ -18,7 +20,7 @@ export interface Chapter { id: string; title: string; text: string; sourceId?: s
 export type ChapterRef = Omit<Chapter, 'text'>;
 export interface StoryReference { branchId: string; revisionId: string; sourceIds?: string[] }
 export interface ImagePlacement { chapterId: string; selection?: { start: number; end: number }; sourceText?: string }
-export interface StoryState { /** Missing in older snapshots; use the project's initial premise. An empty string deliberately clears it. */ premise?: string; chapters: ChapterRef[]; entities: Entity[]; relations: Relation[]; foreshadows: Foreshadow[]; outline: Outline; imageIds?: string[]; activeImageIds?: string[]; imagePlacements?: Record<string, ImagePlacement>; rpg?: RpgSession; sourceReference?: StoryReference }
+export interface StoryState { /** Missing in older snapshots; use the project's initial premise. An empty string deliberately clears it. */ premise?: string; writingAuthor?: WritingAuthor; chapters: ChapterRef[]; entities: Entity[]; relations: Relation[]; foreshadows: Foreshadow[]; outline: Outline; imageIds?: string[]; activeImageIds?: string[]; imagePlacements?: Record<string, ImagePlacement>; rpg?: RpgSession; sourceReference?: StoryReference }
 /** Author reference material remains separate from events in the active story. */
 export interface OriginalReferenceData { reference: StoryReference; state: StoryState; chapters: Chapter[]; sources: { sourceId: string; filename: string; chapters: { title: string; text: string }[] }[] }
 export interface Project { id: string; title: string; premise: string; mode: Mode; createdAt: string; updatedAt: string; mainBranchId: string }
@@ -53,7 +55,7 @@ export interface ProviderConfig extends ModelParameters {
 /** Generation fields and model are accepted only when upgrading older settings. */
 export type ProviderConnection = Omit<ProviderConfig, keyof ModelParameters | 'model'> & Partial<ModelParameters> & { model?: string; hasUrlCredentials?: boolean };
 export interface ProviderModel { id: string; name?: string }
-export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'recall';
+export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'recall' | 'authorStyle';
 export type PromptScope = PromptTask | 'general';
 export type WritingOutputMode = 'text' | 'tool';
 export type PromptFeature = 'snow' | 'literal' | 'tavern' | 'cot-three' | 'cot-single' | 'defense-normal' | 'defense-laoda' | 'defense-v08';
@@ -63,9 +65,9 @@ export interface ResponseCarrier { name: string; field: string; archive?: boolea
 export interface PromptMessage { role: 'system' | 'user' | 'assistant'; content: string; carrierPart?: 'guide' | 'description' | 'field'; tavernDialogue?: boolean }
 export interface PromptBlock extends PromptMessage { id: string; name: string; enabled: boolean; modes?: Mode[]; tasks?: (PromptTask | 'planning')[]; feature?: PromptFeature; slot?: 'task' }
 export interface PromptPreset { id: string; name: string; blocks: PromptBlock[]; variables?: Record<string, string>; useGeneral?: boolean; generalPresetId?: string; writingOutputMode?: WritingOutputMode; toolTransport?: boolean; textFilter?: PromptTextFilter; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn' }
-export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<Exclude<PromptTask, 'recall'>, number>>; catalogCleanupVersion?: number }
+export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<Exclude<PromptTask, 'recall' | 'authorStyle'>, number>>; catalogCleanupVersion?: number }
 /** Frozen catalog snapshots predate the image task. */
-export type LegacyPromptTemplateSettings = Omit<PromptTemplateSettings, 'presets' | 'selected'> & { presets: Record<Exclude<PromptTask, 'image' | 'recall'>, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<Exclude<PromptTask, 'image' | 'recall'>, string> & { planning?: string } };
+export type LegacyPromptTemplateSettings = Omit<PromptTemplateSettings, 'presets' | 'selected'> & { presets: Record<'writing' | 'extraction' | 'compression', PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<'writing' | 'extraction' | 'compression', string> & { planning?: string } };
 export interface ImageSettings {
   providerId: string; model: string; protocol: 'openai-images' | 'gemini' | 'together-images'; size: string;
   quality: 'auto' | 'low' | 'medium' | 'high' | 'standard' | 'hd' | 'xhigh' | 'max'; stylePrompt: string; autoPortrait: boolean; autoCG: boolean; timeoutMs: number;
@@ -103,12 +105,12 @@ export interface ProjectSettingsRecord { revision: string; overrides: ProjectSet
 export interface ProjectSettingsView extends ProjectSettingsRecord { global: Settings; effective: Settings }
 export type JobKind = 'import' | 'extract' | 'generate' | 'plan' | 'image-placement';
 export type JobStatus = 'queued' | 'running' | 'paused' | 'failed' | 'completed' | 'cancelled' | 'stale';
-export interface Job { id: string; projectId: string; branchId: string; kind: JobKind; status: JobStatus; baseRevisionId: string; progress: number; total: number; message: string; error?: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean; createdAt: string; updatedAt: string; payload: Record<string, unknown>; generatedChapterId?: string; canResumeDraft?: boolean; canResumeTools?: boolean; chapterStartChoiceId?: string; title?: string; purpose?: 'compress-summary'; generationInput?: Pick<GenerateInput, 'mode' | 'instruction' | 'maxWords' | 'title' | 'rpg'>; pendingChoice?: RpgChoice }
+export interface Job { id: string; projectId: string; branchId: string; kind: JobKind; status: JobStatus; baseRevisionId: string; progress: number; total: number; message: string; error?: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean; createdAt: string; updatedAt: string; payload: Record<string, unknown>; generatedChapterId?: string; canResumeDraft?: boolean; canResumeTools?: boolean; chapterStartChoiceId?: string; title?: string; purpose?: 'compress-summary'; generationInput?: Pick<GenerateInput, 'mode' | 'instruction' | 'maxWords' | 'title' | 'rpg' | 'authorId'>; pendingChoice?: RpgChoice }
 export type ThinkingSource = 'native' | 'preset';
 export type ModelActivityEvent = { type: 'thinking'; id: string; text: string; thinkingSource?: ThinkingSource } | { type: 'thinking_done'; id: string } | { type: 'thinking_usage'; id: string; thinkingTokens: number; afterTools: boolean } | { type: 'tool_call'; id: string; name: string; arguments: Record<string, unknown> } | { type: 'tool_result'; id: string; name: string; result?: unknown; error?: string };
 export interface WritingActivity { id: string; kind: 'thinking' | 'tool'; text?: string; thinkingSource?: ThinkingSource; /** Reported native thinking usage when the provider returned no public summary. */ thinkingTokens?: number; name?: string; arguments?: Record<string, unknown>; result?: unknown; status: 'running' | 'completed' | 'failed'; error?: string; /** UTF-16 offset in author-visible prose when this activity first appeared. */ proseOffset?: number }
 export type WritingEvent = { type: 'snapshot'; text: string; title: string; job: Job; chapterId?: string; activities?: WritingActivity[] } | { type: 'delta'; text: string } | { type: 'activity'; activity: WritingActivity } | { type: 'status'; job: Job; chapterId?: string };
-export interface GenerateInput { baseRevisionId: string; mode: Mode; instruction: string; title?: string; branchName?: string; chapterId?: string; selection?: { start: number; end: number }; maxWords?: number; regenerate?: boolean; discardBackground?: boolean; rpg?: RpgSetup }
+export interface GenerateInput { baseRevisionId: string; mode: Mode; instruction: string; authorId?: string | null; title?: string; branchName?: string; chapterId?: string; selection?: { start: number; end: number }; maxWords?: number; regenerate?: boolean; discardBackground?: boolean; rpg?: RpgSetup }
 export interface ExtractionResult {
   summary: string;
   entities: { kind: KnowledgeKind; name: string; aliases: string[]; description: string; visibility: Visibility; isMain?: boolean; nameStatus?: 'placeholder' | 'confirmed'; facts: { text: string; attribute?: string; temporal: Fact['temporal']; certainty: Fact['certainty']; visibility: Visibility; paragraph: number; quote: string }[] }[];

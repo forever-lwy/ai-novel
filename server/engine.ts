@@ -12,6 +12,8 @@ import { normalizeChapterWords, chapterBudgetReached } from '../shared/rpg-chapt
 import { HttpError, OutputValidationError, Store, rpgSetupSchema, rpgChoiceSchema } from './store.js';
 import { extractionContext, normalizeExtraction, splitExtractionBlocks as splitBlocks } from './extraction.js';
 import { buildWritingContext } from './writing-context.js';
+import { resolveWritingAuthor } from './authors.js';
+import { formatWritingAuthor, type WritingAuthor } from '../shared/author-style.js';
 import { parseRecallSelection, recallCandidates, recallCatalog, writingRecallSchema, writingReferences, type RewriteSource, type WritingRecall } from './writing-recall.js';
 import { hasReturnedToolResult, recoverWritingConversation } from './writing-recovery.js';
 import { chapterNamingRequest, parseGeneratedChapterTitle } from './chapter-naming.js';
@@ -292,6 +294,7 @@ export class StoryEngine {
       title: job.payload.title as string | undefined,
       generationInput: job.kind === 'generate' ? {
         mode: job.payload.mode as GenerateInput['mode'], instruction: String(job.payload.instruction ?? ''),
+        authorId: (job.payload.writingAuthor as WritingAuthor | undefined)?.id ?? null,
         maxWords: job.payload.maxWords as number | undefined, title: job.payload.autoTitle ? undefined : job.payload.title as string | undefined,
       } : undefined,
       purpose: job.payload.purpose === 'compress-summary' ? 'compress-summary' : undefined, payload: {},
@@ -369,6 +372,10 @@ export class StoryEngine {
     const total = kind === 'import' ? (payload.chapters as unknown[]).length : kind === 'extract' ? state.chapters.filter(c => c.status !== 'ready').length : 1;
     const { chapters: inputChapters, ...smallPayload } = payload;
     if (kind === 'generate') {
+      const chapterId = typeof payload.chapterId === 'string' ? payload.chapterId : undefined;
+      smallPayload.writingAuthor = resolveWritingAuthor(this.store.db, payload.authorId as GenerateInput['authorId'], state.writingAuthor,
+        chapterId ? () => this.store.readingState(branchId, chapterId, false).writingAuthor : undefined);
+      delete smallPayload.authorId;
       smallPayload.title = typeof payload.title === 'string' ? payload.title.trim() : '';
       smallPayload.autoTitle = !smallPayload.title;
     }
@@ -428,7 +435,7 @@ export class StoryEngine {
     }
     return this.publicJob(job);
   }
-  choose(jobId: string, input: { choiceId: string; optionId?: string; customText?: string; baseRevisionId?: string; branchId?: string }): Job {
+  choose(jobId: string, input: { choiceId: string; optionId?: string; customText?: string; baseRevisionId?: string; branchId?: string; authorId?: string | null }): Job {
     const job = this.get(jobId);
     if (this.deletingProjects.has(job.projectId)) throw new HttpError('作品正在删除，不能提交剧情选择', 409);
     const branchId = input.branchId ?? job.branchId;
@@ -443,13 +450,14 @@ export class StoryEngine {
       if (state.chapters.some(chapter => chapter.status !== 'ready')) throw new HttpError('请先完成本章资料整理，再选择进入下一章', 409);
       if (this.jobsInternal(undefined, true).some(other => other.kind !== 'image-placement' && other.branchId === branchId)) throw new HttpError('故事线已有进行中或暂停的任务，请先完成或取消', 409);
       const answer = this.choiceAnswer(nextChoice, input);
+      const writingAuthor = resolveWritingAuthor(this.store.db, input.authorId, state.writingAuthor);
       // The choice, new version and next job commit together; a duplicate cannot queue another request.
       delete state.rpg!.nextChoice;
       const reference = this.store.resolveSourceReference(branchId);
       const title = '新章节';
       let nextJob!: Job;
       this.store.commit(branchId, branch.revisionId, state, '确认章末选择，开始下一章', revisionId => {
-        nextJob = { id: randomUUID(), projectId: job.projectId, branchId, kind: 'generate', status: 'queued', baseRevisionId: revisionId, progress: 0, total: 1, message: '已保存章末选择，等待开始下一章', inputTokens: 0, outputTokens: 0, createdAt: now(), updatedAt: now(), payload: { mode: 'rpg', instruction: nextChoice.instruction, maxWords: nextChoice.maxWords, title, autoTitle: true, rpgChapterAnswer: { question: nextChoice.question, ...answer, ...(nextChoice.followingChoices?.length ? { unansweredQuestions: nextChoice.followingChoices } : {}) }, sourceReferenceCaptured: true, ...(reference ? { sourceReference: reference } : {}) } };
+        nextJob = { id: randomUUID(), projectId: job.projectId, branchId, kind: 'generate', status: 'queued', baseRevisionId: revisionId, progress: 0, total: 1, message: '已保存章末选择，等待开始下一章', inputTokens: 0, outputTokens: 0, createdAt: now(), updatedAt: now(), payload: { mode: 'rpg', writingAuthor, instruction: nextChoice.instruction, maxWords: nextChoice.maxWords, title, autoTitle: true, rpgChapterAnswer: { question: nextChoice.question, ...answer, ...(nextChoice.followingChoices?.length ? { unansweredQuestions: nextChoice.followingChoices } : {}) }, sourceReferenceCaptured: true, ...(reference ? { sourceReference: reference } : {}) } };
         this.save(nextJob, false);
       });
       this.notifyWriting(nextJob); queueMicrotask(() => this.pump()); return this.publicJob(nextJob);
@@ -457,6 +465,7 @@ export class StoryEngine {
     if (branchId !== job.branchId) throw new HttpError('此剧情选项已失效或不属于当前故事线', 409);
     const choice = job.payload.rpgChoice as RpgChoice | undefined;
     if (job.kind !== 'generate' || job.payload.mode !== 'rpg' || job.status !== 'paused' || !choice || choice.id !== input.choiceId || job.payload.rpgChoiceAnswer) throw new HttpError('此剧情选项已失效或已经回答，请刷新后重试', 409);
+    if (input.authorId !== undefined) throw new HttpError('同一章沿用开始时的作者，在章末选择时可更换下一章的作者。');
     this.store.assertVersion(job.branchId, job.baseRevisionId);
     this.assertRpgProvider(job);
     const answer = this.choiceAnswer(choice, input);
@@ -651,6 +660,8 @@ export class StoryEngine {
       this.outputCheckpoint(job, output, { ...job.payload, pendingPlotPlan: undefined, generatedChapterId: saved.id, pendingCGChapterId: (job.payload.imageRequests as WritingImageRequest[] | undefined)?.some(image => image.kind === 'cg' && image.imageId) ? saved.id : undefined, postWritingPlanning: undefined, pendingStage: undefined }, job.total, '正文已保存，资料在后台整理', local, true)(revisionId, branchId);
       this.queueExtraction(job, saved.id, local);
     }, state => {
+      if (job.payload.writingAuthor) state.writingAuthor = job.payload.writingAuthor as WritingAuthor;
+      else delete state.writingAuthor;
       if (job.payload.sourceReference) state.sourceReference = structuredClone(job.payload.sourceReference as StoryReference);
       if (state.rpg && job.payload.rpgNextChoice) state.rpg.nextChoice = { ...structuredClone(job.payload.rpgNextChoice as RpgChoice), jobId: job.id, chapterId: state.chapters.at(-1)!.id, maxWords: normalizeChapterWords(input.maxWords), instruction: input.instruction };
     });
@@ -1053,6 +1064,7 @@ export class StoryEngine {
         const rpg = input.mode === 'rpg' && state.rpg ? this.rpgTools(jobId) : { tools: [] };
         const prompt: ModelRequest = continuation ? { system: '', prompt: '', writingOutputMode: continuation.writingOutputMode } : this.taskPrompt(job.projectId, 'writing', {
           ...this.promptVariables(job, state), ...context.variables, context: context.text, mode: input.mode,
+          ...(job.payload.writingAuthor ? { authorStyle: formatWritingAuthor(job.payload.writingAuthor as WritingAuthor) } : {}),
           maxWords: String(Math.min(20000, Math.max(100, Number(input.maxWords) || 2000))), sourceText: selected ?? '',
           writingTarget: selected ? `需要改写的${input.selection ? '片段（只输出替换片段）' : '章节'}：\n${selected}` : state.chapters.length ? '从 continuationAnchor 指定的最新正文结尾接着写下一章，直接推进结尾之后的事件，不按标题编号寻找或重写旧章节。' : '从作者设定开始写新的正文。',
         }, { ...references, extensionsCatalog: extensions?.catalog, rpg: state.rpg, illustrations: { portrait: illustrations.tools.some(tool => tool.name === 'generate_character_portrait'), cg: illustrations.tools.some(tool => tool.name === 'generate_scene_cg') }, illustrationSettings: illustrations.settingsText, chapterAnswer: job.payload.rpgChapterAnswer ? JSON.stringify(job.payload.rpgChapterAnswer) : undefined });

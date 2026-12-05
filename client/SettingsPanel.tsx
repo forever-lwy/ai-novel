@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowLeft, Plus, Trash2, KeyRound, CheckCircle2, Save, PlugZap, RefreshCw, SlidersHorizontal, ListOrdered, Image, ShieldCheck, Palette } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, KeyRound, CheckCircle2, Save, PlugZap, RefreshCw, SlidersHorizontal, ListOrdered, Image, ShieldCheck, Palette, Feather } from 'lucide-react';
 import type { CapturedModelResponse, ImageSettings, ModelParameters, ModelRole, Project, ProjectSettingsOverrides, ProjectSettingsView, ProviderConnection, ProviderModel, ProviderProtocol, Settings, TaskSettings } from '../shared/types';
 import { collectProjectOverrides, projectModelSettings, resolveProjectSettings } from '../shared/project-settings';
 import { defaultModelParameters, getModelParameters, selectTaskModel, upsertModelParameters } from '../shared/model-settings';
@@ -15,6 +15,7 @@ import { normalizeTaskSettings } from '../shared/task-settings';
 import { AccountSecurity } from './AccountSecurity';
 import { ExtensionsPanel } from './ExtensionsPanel';
 import { DataCleanupPanel } from './DataCleanupPanel';
+import { AuthorLibraryPanel } from './AuthorLibrary';
 import { AppearancePanel } from './AppearancePanel';
 
 const protocols: Record<ProviderProtocol, { name: string; url: string }> = {
@@ -39,6 +40,7 @@ const sections = [
   { id: 'models', label: '任务模型', icon: SlidersHorizontal, description: '切换下方任务，分别选择模型和设置参数。切换保留未保存的修改，点击“保存设置”后统一生效。' },
   { id: 'prompts', label: '提示词编排', icon: ListOrdered, description: '管理通用预设和各类任务提示词、调整消息顺序，并预览编排后的内容。' },
   { id: 'images', label: '生图与自动插画', icon: Image, description: '选择图片模型，设置作品画风、新人物立绘与场景 CG 的自动生成。' },
+  { id: 'authors', label: '仿写作者', icon: Feather, description: '保存作者设定和参考小说。' },
   { id: 'appearance', label: '外观', icon: Palette, description: '设置当前浏览器的主题、背景、字体和正文排版，修改立即生效并自动保存。' },
   { id: 'extensions', label: '工具与技能', icon: PlugZap, description: '管理脚本、MCP 与技能，按需向模型披露。' },
   { id: 'cleanup', label: '数据清理', icon: Trash2, description: '按天数或数量保留历史版本、请求和任务，支持自动清理与手动预览。' },
@@ -114,6 +116,9 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [cleanupDirty, setCleanupDirty] = useState(false);
   const [cleanupVisited, setCleanupVisited] = useState(false);
+  const [authorsVisited, setAuthorsVisited] = useState(false);
+  const [authorsBusy, setAuthorsBusy] = useState(false);
+  const [authorsDirty, setAuthorsDirty] = useState(false);
   const [savedSignature, setSavedSignature] = useState('');
   const [inputDraftInvalid, setInputDraftInvalid] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -127,6 +132,9 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
   const modelInputDrafts = useRef<Partial<Record<ModelRole, ModelInputDraft>>>({});
   const requests = useRef(new Map<string, ModelRequest>());
   const [lastTest, setLastTest] = useState<{ name: string; ok: boolean; message: string; capture?: CapturedModelResponse } | null>(null);
+  const navigationBusy = busy || accountBusy || extensionsBusy || cleanupBusy || authorsBusy;
+  const hasDraft = dirty || extensionsDirty || cleanupDirty || authorsDirty;
+  const independentSection = ['account', 'extensions', 'cleanup', 'appearance', 'authors'].includes(section);
   useEffect(() => title.current?.focus(), []);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError('');
@@ -142,16 +150,16 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
     return () => controller.abort();
   }, [loadAttempt, projectId]);
   useEffect(() => {
-    if (!dirty && !extensionsDirty && !cleanupDirty) return;
+    if (!hasDraft) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty, extensionsDirty, cleanupDirty]);
+  }, [hasDraft]);
   useEffect(() => () => { for (const request of requests.current.values()) { clearTimeout(request.timer); request.controller.abort(); } }, []);
 
-  function back() { if (!busy && !accountBusy && !extensionsBusy && !cleanupBusy && ((!dirty && !extensionsDirty && !cleanupDirty) || window.confirm('设置尚未保存，返回作品会放弃这些修改。确定返回吗？'))) onBack(); }
+  function back() { if (!navigationBusy && (!hasDraft || window.confirm('设置尚未保存，返回作品会放弃这些修改。确定返回吗？'))) onBack(); }
   function switchScope(next: 'global' | 'project') {
-    if (next !== scope && !busy && !accountBusy && !extensionsBusy && !cleanupBusy && ((!dirty && !extensionsDirty && !cleanupDirty) || window.confirm('当前设置尚未保存，切换范围会放弃这些修改。确定切换吗？'))) onScopeChange(next);
+    if (next !== scope && !navigationBusy && (!hasDraft || window.confirm('当前设置尚未保存，切换范围会放弃这些修改。确定切换吗？'))) onScopeChange(next);
   }
   function inheritance(group: ModelRole | 'promptTemplates' | 'imageSettings', label: string) {
     if (!projectId || !settings || !globalSettings) return null;
@@ -320,12 +328,12 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
   }
   const tasks = normalizeTaskSettings(settings?.taskSettings);
   return <main className="settings-page" data-testid="settings-page" aria-label="设置页面">
-    <header className="settings-header"><Brand /><button type="button" className="text-button" disabled={busy || accountBusy || extensionsBusy || cleanupBusy} onClick={back}><ArrowLeft size={16} />返回作品</button></header>
-    <div className="settings-page-heading"><span className="eyebrow">偏好与创作配置</span><h1 ref={title} tabIndex={-1}>{projectId ? `《${project?.title}》作品设置` : '设置'}</h1><p>{projectId ? '默认继承全局，可分别覆盖任务模型、提示词和生图设置。供应商连接统一在全局管理。' : '配置模型服务、任务参数与提示词，调整外观，管理账号安全。'}</p>{project && <div className="settings-scope" role="group" aria-label="设置范围"><button type="button" aria-pressed={!projectId} disabled={busy || accountBusy || extensionsBusy || cleanupBusy} onClick={() => switchScope('global')}>全局设置</button><button type="button" aria-pressed={!!projectId} disabled={busy || accountBusy || extensionsBusy || cleanupBusy} onClick={() => switchScope('project')}>作品设置</button></div>}</div>
+    <header className="settings-header"><Brand /><button type="button" className="text-button" disabled={navigationBusy} onClick={back}><ArrowLeft size={16} />返回作品</button></header>
+    <div className="settings-page-heading"><span className="eyebrow">偏好与创作配置</span><h1 ref={title} tabIndex={-1}>{projectId ? `《${project?.title}》作品设置` : '设置'}</h1><p>{projectId ? '默认继承全局，可分别覆盖任务模型、提示词和生图设置。供应商连接统一在全局管理。' : '配置模型服务、任务参数与提示词，调整外观，管理账号安全。'}</p>{project && <div className="settings-scope" role="group" aria-label="设置范围"><button type="button" aria-pressed={!projectId} disabled={navigationBusy} onClick={() => switchScope('global')}>全局设置</button><button type="button" aria-pressed={!!projectId} disabled={navigationBusy} onClick={() => switchScope('project')}>作品设置</button></div>}</div>
     <div className="settings-layout">
-      <nav className="settings-navigation" aria-label="设置分类">{sections.filter(item => !projectId || ['models', 'prompts', 'images'].includes(item.id)).map(item => <button type="button" key={item.id} aria-current={section === item.id ? 'page' : undefined} className={section === item.id ? 'active' : ''} disabled={busy || accountBusy || extensionsBusy || cleanupBusy || !settings && item.id !== 'appearance'} onClick={() => { setSection(item.id); if (item.id === 'extensions') setExtensionsVisited(true); if (item.id === 'cleanup') setCleanupVisited(true); setMessage(''); }}><item.icon size={17} /><span>{item.label}</span></button>)}<p className="hint">{projectId ? '修改只保存到当前作品。恢复继承也需保存后生效。供应商、外观、工具与技能、数据清理、账号安全在全局管理。' : '修改可跨分类保留。外观自动保存在当前浏览器。模型与创作设置统一保存；工具与技能、数据清理单独保存。'}</p></nav>
+      <nav className="settings-navigation" aria-label="设置分类">{sections.filter(item => !projectId || ['models', 'prompts', 'images'].includes(item.id)).map(item => <button type="button" key={item.id} aria-current={section === item.id ? 'page' : undefined} className={section === item.id ? 'active' : ''} disabled={navigationBusy || !settings && item.id !== 'appearance'} onClick={() => { setSection(item.id); if (item.id === 'extensions') setExtensionsVisited(true); if (item.id === 'cleanup') setCleanupVisited(true); if (item.id === 'authors') setAuthorsVisited(true); setMessage(''); }}><item.icon size={17} /><span>{item.label}</span></button>)}<p className="hint">{projectId ? '修改只保存到当前作品。恢复继承也需保存后生效。仿写作者、供应商、外观、工具与技能、数据清理、账号安全在全局管理。' : '修改可跨分类保留。外观自动保存在当前浏览器。模型与创作设置统一保存；仿写作者、工具与技能、数据清理单独保存。'}</p></nav>
       <div className="settings-content">
-        {!settings ? section === 'appearance' ? null : <section className="settings-loading" aria-label="设置加载状态">{loading ? <Spinner /> : <><Notice error={error} /><button type="button" className="button secondary" onClick={() => setLoadAttempt(value => value + 1)}><RefreshCw size={15} />重新加载设置</button></>}</section> : <form ref={form} className="settings-form form-stack" hidden={section === 'account' || section === 'extensions' || section === 'cleanup' || section === 'appearance'} inert={section === 'account' || section === 'extensions' || section === 'cleanup' || section === 'appearance'} noValidate onChange={() => setInputDraftInvalid(!!invalidField())} onSubmit={(e: FormEvent) => { e.preventDefault(); void save(); }}>
+        {!settings ? section === 'appearance' ? null : <section className="settings-loading" aria-label="设置加载状态">{loading ? <Spinner /> : <><Notice error={error} /><button type="button" className="button secondary" onClick={() => setLoadAttempt(value => value + 1)}><RefreshCw size={15} />重新加载设置</button></>}</section> : <form ref={form} className="settings-form form-stack" hidden={independentSection} inert={independentSection} noValidate onChange={() => setInputDraftInvalid(!!invalidField())} onSubmit={(e: FormEvent) => { e.preventDefault(); void save(); }}>
     <section data-settings-section="providers" hidden={section !== 'providers'} aria-label="供应商连接设置">
     <div className="settings-section-heading"><h2>供应商连接</h2><p>{sections[0].description}</p></div>
     <fieldset className="settings-section-fields form-stack" disabled={busy || !!projectId}>
@@ -397,7 +405,7 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
     <section data-settings-section="prompts" hidden={section !== 'prompts'} aria-label="提示词编排设置">
       <div className="settings-section-heading"><h2>提示词编排</h2><p>{sections[2].description}</p></div>
       {inheritance('promptTemplates', '提示词编排')}
-      <fieldset key={`prompts-${!!overrides.promptTemplates}`} className="settings-section-fields" disabled={busy || !!projectId && !overrides.promptTemplates}><PromptTemplatesPanel embedded settings={settings} disabled={busy || !!projectId && !overrides.promptTemplates} onChange={value => { setMessage(''); setSettings(value); }} /></fieldset>
+      <fieldset key={`prompts-${!!overrides.promptTemplates}`} className="settings-section-fields" disabled={busy || !!projectId && !overrides.promptTemplates}><PromptTemplatesPanel embedded projectScope={!!projectId} settings={settings} disabled={busy || !!projectId && !overrides.promptTemplates} onChange={value => { setMessage(''); setSettings(value); }} /></fieldset>
     </section>
     <section data-settings-section="images" hidden={section !== 'images'} aria-label="生图与自动插画设置">
       <div className="settings-section-heading"><h2>生图与自动插画</h2><p>{sections[3].description}</p></div>
@@ -409,6 +417,7 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
   </form>}
         {!projectId && section === 'appearance' && <AppearancePanel />}
         {settings && section === 'account' && <AccountSecurity onBusyChange={setAccountBusy} />}
+        {settings && authorsVisited && !projectId && <div hidden={section !== 'authors'} inert={section !== 'authors'}><AuthorLibraryPanel active={section === 'authors'} onDirtyChange={setAuthorsDirty} onBusyChange={setAuthorsBusy} /></div>}
         {settings && extensionsVisited && <div hidden={section !== 'extensions'} inert={section !== 'extensions'}><ExtensionsPanel onDirtyChange={setExtensionsDirty} onBusyChange={setExtensionsBusy} /></div>}
         {settings && !projectId && cleanupVisited && <div hidden={section !== 'cleanup'} inert={section !== 'cleanup'}><DataCleanupPanel onDirtyChange={setCleanupDirty} onBusyChange={setCleanupBusy} /></div>}
       </div>

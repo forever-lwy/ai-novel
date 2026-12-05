@@ -659,3 +659,8 @@
 .chapter-entity-image-button .cached-image{display:block;flex:none;width:100%;height:210px;overflow:hidden}
 .chapter-entity-image-button img{display:block;width:100%;height:210px;object-fit:contain;border-radius:5px}
 .chapter-entity-image-button>span:last-child{font-size:calc(12px * var(--ui-scale, 1));color:var(--muted);overflow-wrap:anywhere}
+
+.author-analysis { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.author-book { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.author-book summary { cursor: pointer; }
+.author-book .text-button { justify-self: start; }

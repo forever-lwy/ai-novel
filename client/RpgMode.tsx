@@ -1,5 +1,7 @@
-import type { FormEvent, Ref } from 'react';
+import { useState, type FormEvent, type Ref } from 'react';
 import type { Entity, RpgChoice, RpgSetup, RpgCharacter, ChapterRef } from '../shared/types';
+import type { WritingAuthor } from '../shared/author-style';
+import { WritingAuthorSelect } from './AuthorLibrary';
 import { Notice } from './ui';
 
 export function RpgSetupFields({ value, onChange, onCharacterKind, entities, chapters }: { value: RpgSetup; onChange: (value: RpgSetup) => void; onCharacterKind: (kind: RpgCharacter['kind']) => void; entities: Entity[]; chapters: ChapterRef[] }) {
@@ -14,14 +16,16 @@ export function RpgSetupFields({ value, onChange, onCharacterKind, entities, cha
   </div>;
 }
 
-export type RpgChoiceDraft = { selected: { optionId?: string; custom: boolean } | null; customText: string };
-export function RpgChoicePanel({ choice, startsNextChapter = false, blockedReason, draft, busy, error, panelRef, onDraft, onSubmit }: { choice: RpgChoice; startsNextChapter?: boolean; blockedReason?: string; draft: RpgChoiceDraft; busy: boolean; error?: string; panelRef: Ref<HTMLHeadingElement>; onDraft: (draft: RpgChoiceDraft) => void; onSubmit: (answer: { optionId?: string; customText?: string }) => Promise<void> }) {
+export type RpgChoiceDraft = { selected: { optionId?: string; custom: boolean } | null; customText: string; authorId?: string | null };
+export function RpgChoicePanel({ choice, startsNextChapter = false, writingAuthor, blockedReason, draft, busy, error, panelRef, onDraft, onSubmit }: { choice: RpgChoice; startsNextChapter?: boolean; writingAuthor?: WritingAuthor; blockedReason?: string; draft: RpgChoiceDraft; busy: boolean; error?: string; panelRef: Ref<HTMLHeadingElement>; onDraft: (draft: RpgChoiceDraft) => void; onSubmit: (answer: { optionId?: string; customText?: string; authorId?: string | null }) => Promise<void> }) {
   const { selected, customText } = draft;
+  const [editAuthor, setEditAuthor] = useState(false);
   const setSelected = (value: RpgChoiceDraft['selected']) => onDraft({ ...draft, selected: value });
   const setCustomText = (value: string) => onDraft({ ...draft, customText: value });
   async function submit(event: FormEvent) {
     event.preventDefault(); if (busy || blockedReason || !selected || (selected.custom && !customText.trim())) return;
-    await onSubmit(selected.custom ? { customText: customText.trim() } : { optionId: selected.optionId });
+    const answer = selected.custom ? { customText: customText.trim() } : { optionId: selected.optionId };
+    await onSubmit(startsNextChapter && draft.authorId !== undefined ? { ...answer, authorId: draft.authorId } : answer);
   }
   return <section className="rpg-choice" aria-label="决定接下来的剧情"><h2 ref={panelRef}>决定接下来的剧情</h2><form className="form-stack" onSubmit={submit} aria-busy={busy}>
     {startsNextChapter && <p className="notice">本章已结束，此次选择将进入下一章。</p>}
@@ -31,6 +35,9 @@ export function RpgChoicePanel({ choice, startsNextChapter = false, blockedReaso
     <p className="hint">可以回看上方正文，再决定怎么做。{startsNextChapter ? '确认后，AI 会从所选行动开始下一章。' : '确认后，AI 会根据你的选择继续。'}</p>
     {blockedReason && <p className="hint" role="status">{blockedReason}</p>}
     {error && <Notice error={error} />}
+    {startsNextChapter && <details onToggle={event => setEditAuthor(event.currentTarget.open)}><summary>下一章的仿写作者</summary>
+      {editAuthor && <WritingAuthorSelect value={(draft.authorId === undefined ? writingAuthor?.id : draft.authorId) ?? ''} previous={writingAuthor} disabled={busy} onChange={id => onDraft({ ...draft, authorId: id || null })} />}
+    </details>}
     <div className="row end wrap"><button className="button primary" type="submit" disabled={busy || !!blockedReason || !selected || (selected.custom && !customText.trim())}>{busy ? '正在提交…' : startsNextChapter ? '确认选择并开始下一章' : '确认选择并继续'}</button></div>
   </form></section>;
 }

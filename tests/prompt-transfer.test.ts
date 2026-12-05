@@ -103,7 +103,7 @@ describe('portable presets, tasks and full prompt backup', () => {
   });
   it.each(promptScopes)('%s round-trips content and creates new IDs on each import', scope => {
     const settings = defaultPromptTemplates(); settings.general!.selected = NEUTRAL_PRESET_ID;
-    if (scope !== 'general' && scope !== 'recall') settings.selected[scope] = `default-${scope}-v3`;
+    if (scope === 'writing' || scope === 'extraction' || scope === 'compression' || scope === 'image') settings.selected[scope] = `default-${scope}-v3`;
     const data = exportPromptPreset(settings, scope); const text = JSON.stringify(data); const first = preparePromptImport(text, settings);
     expect(first.kind).toBe('preset'); if (first.kind !== 'preset') return;
     const imported = promptPresetList(first.templates, scope).find(preset => preset.id === first.presetId)!;
