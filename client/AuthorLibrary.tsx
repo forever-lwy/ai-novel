@@ -90,7 +90,12 @@ function AuthorEditor({ id, active, onSaved, onDirty, onBusy }: {
       .catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [id, attempt]);
-  const pending = detail?.books.some(book => book.status === 'running' || book.status === 'queued');
+  const completedBooks = detail?.books.filter(book => book.status === 'completed') ?? [];
+  const rebuildingBooks = completedBooks.filter(book => book.reanalysis);
+  const rebuildFailed = rebuildingBooks.find(book => book.reanalysis?.status === 'failed');
+  const reading = rebuildingBooks.find(book => book.reanalysis?.status === 'running');
+  const pending = detail?.books.some(book => book.status === 'running' || book.status === 'queued')
+    || (rebuildingBooks.length > 0 && !rebuildFailed);
   useEffect(() => {
     if (!active || !pending || busy) return;
     const controller = new AbortController();
@@ -129,6 +134,10 @@ function AuthorEditor({ id, active, onSaved, onDirty, onBusy }: {
       setFile(undefined); setFileKey(key => key + 1);
     });
   }
+  function reanalyze() {
+    if (!rebuildFailed && !window.confirm(`重新阅读已分析的 ${completedBooks.length} 本参考小说并提炼文笔？这会再次调用模型。全部完成后更新档案，手写设定单独保留。`)) return;
+    void run(async () => setDetail(await post<AuthorDetail>(`/authors/${id}/reanalyze`, { resume: !!rebuildFailed })));
+  }
   function reload() { if (!dirty || discardDraft()) { setError(''); setAttempt(a => a + 1); } }
   if (id && !detail) return error ? <><Notice error={error} /><button className="button secondary" onClick={reload}>重新加载档案</button></> : <Spinner text="正在读取作者档案…" />;
   return <>
@@ -140,7 +149,14 @@ function AuthorEditor({ id, active, onSaved, onDirty, onBusy }: {
     </form>
     {error && <Notice error={error} />}{conflict && <button type="button" className="button secondary" onClick={reload}>重新载入已保存的设定</button>}
     {detail && <>
-      <section><h3><Feather size={16} /> 写作特点</h3>{detail.profile ? <p className="author-analysis">{detail.profile}</p> : <p className="hint">上传第一本参考小说后，这里会显示提炼出的文风、偏好和写作手法。</p>}</section>
+      <section><div className="row between wrap"><h3><Feather size={16} /> 文笔档案</h3>
+        {completedBooks.length > 0 && <button type="button" className="button secondary small" disabled={busy || (rebuildingBooks.length > 0 && !rebuildFailed)} onClick={reanalyze}>
+          {rebuildFailed ? '继续重新提炼' : rebuildingBooks.length ? '正在重新提炼…' : '从原书重新提炼'}</button>}</div>
+        {detail.profile ? <p className="author-analysis">{detail.profile}</p> : <p className="hint">上传参考小说后，这里会说明作者怎样取景、用词、安排对白和停顿。新故事的题材和情节由你决定。</p>}
+        {rebuildingBooks.length > 0 && <p className="hint" role="status">重新提炼已完成 {rebuildingBooks.filter(book => book.reanalysis?.status === 'completed').length} / {rebuildingBooks.length} 本。
+          {reading && `正在处理《${reading.filename}》，已读 ${Math.floor(reading.reanalysis!.processed / reading.total * 100)}%。`}全部完成后启用新档案。</p>}
+        {rebuildFailed && <Notice error={`《${rebuildFailed.filename}》：${rebuildFailed.reanalysis!.error}`} />}
+      </section>
       <section className="form-stack"><h3>参考小说</h3>
         <label>上传小说（TXT / EPUB）<input key={fileKey} type="file" accept=".txt,.epub" disabled={busy} onChange={event => setFile(event.target.files?.[0])} />
           <span className="hint">每本最多 32 MiB。使用全局资料提取模型逐段读完整本，长篇会产生多次模型请求。未配置资料提取供应商时沿用全局写作模型。</span></label>

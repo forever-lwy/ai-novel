@@ -139,6 +139,10 @@ export class Store {
         digest TEXT NOT NULL, original BLOB NOT NULL, total INTEGER NOT NULL, processed INTEGER NOT NULL DEFAULT 0, analysis TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', UNIQUE(author_id, digest));
       CREATE INDEX IF NOT EXISTS author_book_queue ON author_books(status);
+      CREATE TABLE IF NOT EXISTS author_book_reanalysis (id TEXT PRIMARY KEY REFERENCES author_books(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL REFERENCES authors(id), status TEXT NOT NULL DEFAULT 'queued', processed INTEGER NOT NULL DEFAULT 0,
+        analysis TEXT NOT NULL DEFAULT '', profile TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '');
+      CREATE INDEX IF NOT EXISTS author_reanalysis_status ON author_book_reanalysis(author_id,status);
       CREATE TABLE IF NOT EXISTS project_settings (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, revision TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS branches (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS revisions (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, parent_id TEXT, data TEXT NOT NULL, state BLOB NOT NULL);

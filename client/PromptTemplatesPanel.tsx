@@ -21,7 +21,7 @@ type Naming = { kind: 'preset' | 'block' | 'import'; operation: 'create' | 'copy
   imported?: { task: PromptScope; templates: PromptTemplateSettings; presetId: string; generalPresetId?: string; generalName?: string } };
 
 function sampleValue(task: PromptTask, key: string) {
-  if (task === 'authorStyle' && key === 'sourceText') return '分析这本小说的写作特点。\n\n小说正文片段\n雨住了。信使拧干袖口，才把敲门的手抬起来。';
+  if (task === 'authorStyle' && key === 'sourceText') return '从取景、动词和停顿中找出可以换题材使用的写法。\n\n小说正文片段\n雨住了。信使拧干袖口，才把敲门的手抬起来。门里问是谁。他又拧了一回袖口。';
   if (task === 'recall' && key === 'sourceText') return '';
   if (task === 'extraction' && key === 'context') return '名称对照（仅用于统一称呼，不是新增事实的证据）：[{"kind":"character","name":"林舟","aliases":[]}]\n尚未揭晓的伏笔索引（不可据此推断答案）：[]';
   const samples: Record<string, string> = {

@@ -17,6 +17,7 @@ const editSchema = z.object({ name: z.string().trim().min(1).max(100), guidance:
 const resultSchema = z.object({ profile: z.string().trim().min(1).max(MAX_AUTHOR_PROFILE) });
 const authorParams = z.object({ id: z.string().uuid() });
 const bookParams = authorParams.extend({ bookId: z.string().uuid() });
+type BookQueue = 'author_books' | 'author_book_reanalysis';
 
 /** A restored story can keep using its saved profile on an instance without the global library. */
 export function resolveWritingAuthor(db: DatabaseSync, requested: string | null | undefined, previous?: WritingAuthor, chapterAuthor?: () => WritingAuthor | undefined): WritingAuthor | undefined {
@@ -68,7 +69,9 @@ export class AuthorLibrary {
 
   start() {
     if (this.active) return;
-    this.db.prepare("UPDATE author_books SET status='failed', error='上次分析中断，可以从已保存进度继续。' WHERE status='running'").run();
+    for (const queue of ['author_books', 'author_book_reanalysis']) {
+      this.db.prepare(`UPDATE ${queue} SET status='failed', error='上次分析中断，可以从已保存进度继续。' WHERE status='running'`).run();
+    }
     this.active = true;
     this.wake();
   }
@@ -85,8 +88,10 @@ export class AuthorLibrary {
   }
   detail(id: string): AuthorDetail {
     const author = this.author(id);
-    const books = this.db.prepare('SELECT id,filename,status,total,processed,analysis,error FROM author_books WHERE author_id=? ORDER BY rowid DESC').all(id);
-    return { ...author, books: books as unknown as AuthorBook[] };
+    const books = this.db.prepare('SELECT id,filename,status,total,processed,analysis,error FROM author_books WHERE author_id=? ORDER BY rowid DESC').all(id) as unknown as AuthorBook[];
+    const progress = this.db.prepare('SELECT id,status,processed,error FROM author_book_reanalysis WHERE author_id=?').all(id);
+    const byBook = new Map(progress.map(({ id, ...rest }) => [id, rest as AuthorBook['reanalysis']]));
+    return { ...author, books: books.map(book => ({ ...book, reanalysis: byBook.get(book.id) })) };
   }
   create(input: z.infer<typeof editSchema>) {
     const id = randomUUID();
@@ -122,36 +127,60 @@ export class AuthorLibrary {
     this.wake();
     return this.detail(id);
   }
+  reanalyze(id: string, resume: boolean) {
+    this.author(id);
+    if (resume) {
+      const retried = this.db.prepare("UPDATE author_book_reanalysis SET status='queued',error='' WHERE author_id=? AND status='failed'").run(id);
+      if (!retried.changes) throw new HttpError('没有需要继续的重新提炼任务。', 409);
+    } else {
+      if (this.db.prepare('SELECT 1 FROM author_book_reanalysis WHERE author_id=? LIMIT 1').get(id)) throw new HttpError('已有重新提炼任务，请查看进度。', 409);
+      const added = this.db.prepare(`INSERT INTO author_book_reanalysis(id,author_id)
+        SELECT id,author_id FROM author_books WHERE author_id=? AND status='completed' ORDER BY rowid`).run(id);
+      if (!added.changes) throw new HttpError('请先完成至少一本参考小说的分析。', 409);
+    }
+    this.wake();
+    return this.detail(id);
+  }
   original(id: string, bookId: string) {
     const row = this.db.prepare('SELECT filename,original FROM author_books WHERE id=? AND author_id=?').get(bookId, id);
     if (!row) throw new HttpError('找不到这位作者的参考小说。', 404);
     return { filename: String(row.filename), bytes: Buffer.from(row.original as Uint8Array) };
   }
 
+  private nextBook(): { id: string; queue: BookQueue } | undefined {
+    // A failed book pauses only its own rebuild. Other authors and new uploads can proceed.
+    const stage = this.db.prepare(`SELECT id FROM author_book_reanalysis r WHERE status='queued'
+      AND NOT EXISTS (SELECT 1 FROM author_book_reanalysis f WHERE f.author_id=r.author_id AND f.status='failed')
+      ORDER BY rowid LIMIT 1`).get();
+    if (stage) return { id: String(stage.id), queue: 'author_book_reanalysis' };
+    const upload = this.db.prepare("SELECT id FROM author_books WHERE status='queued' ORDER BY rowid LIMIT 1").get();
+    if (upload) return { id: String(upload.id), queue: 'author_books' };
+  }
   private wake() {
     if (!this.active || this.worker) return;
     // Defer model work until the upload/queue write and its HTTP handler have finished.
     this.worker = Promise.resolve().then(async () => {
       while (this.active) {
-        const next = this.db.prepare("SELECT id FROM author_books WHERE status='queued' ORDER BY rowid LIMIT 1").get();
+        const next = this.nextBook();
         if (!next) break;
-        const id = String(next.id);
-        this.db.prepare("UPDATE author_books SET status='running' WHERE id=?").run(id);
-        try { await this.analyze(id); }
+        const { id, queue } = next;
+        this.db.prepare(`UPDATE ${queue} SET status='running' WHERE id=?`).run(id);
+        try { await this.analyze(id, queue); }
         catch (error) {
           const message = this.controller.signal.aborted ? '分析已中断，可以从已保存进度继续。'
             : (error instanceof ModelOutputError && error.issues?.length ? `文风分析未完成：${error.issues[0].message}` : error instanceof Error ? error.message : '分析失败。');
           const safe = redactModelPayload(message, this.settings().providers.map(item => item.apiKey || '')).slice(0, 1000);
-          this.db.prepare("UPDATE author_books SET status='failed',error=? WHERE id=?").run(safe, id);
+          this.db.prepare(`UPDATE ${queue} SET status='failed',error=? WHERE id=?`).run(safe, id);
         }
       }
     }).finally(() => {
       this.worker = undefined;
-      if (this.active && this.db.prepare("SELECT 1 FROM author_books WHERE status='queued' LIMIT 1").get()) this.wake();
+      if (this.active && this.nextBook()) this.wake();
     });
   }
-  private async analyze(id: string) {
-    const book = this.db.prepare('SELECT author_id,filename,original,processed,analysis,total FROM author_books WHERE id=?').get(id)!;
+  private async analyze(id: string, queue: BookQueue) {
+    const book = this.db.prepare('SELECT author_id,filename,total FROM author_books WHERE id=?').get(id)!;
+    const work = this.db.prepare(`SELECT processed,analysis FROM ${queue} WHERE id=?`).get(id)!;
     const authorId = String(book.author_id);
     const filename = String(book.filename);
     const settings = this.settings();
@@ -163,35 +192,55 @@ export class AuthorLibrary {
       signal.throwIfAborted();
       return value;
     };
-    let processed = Number(book.processed);
-    let analysis = String(book.analysis);
+    let processed = Number(work.processed);
+    let analysis = String(work.analysis);
     if (processed < Number(book.total)) {
-      const text = novelText(filename, book.original as Uint8Array);
+      const original = this.db.prepare('SELECT original FROM author_books WHERE id=?').get(id)!;
+      const text = novelText(filename, original.original as Uint8Array);
       while (processed < text.length) {
         const { end, request } = nextFragment(text, processed, fragment => build([
-          '根据新片段更新这一本小说的完整写作特点，保留之前仍有依据的观察。',
+          '细读本段，更新这一本书的完整笔法笔记。抓住有辨识度的细节选择、句法和叙述距离，转述原文现象，再写成可移用于另一题材的落笔方法。比较前后片段，保留有依据的细节和适用条件；新反例用来校正概括。剔除旧笔记中的题材推断。',
           analysis && `本书前面片段的观察\n${analysis}`,
           `小说正文片段\n${fragment}`,
         ].filter(Boolean).join('\n\n')), provider);
         analysis = await analyze(request);
         processed = end;
-        this.db.prepare('UPDATE author_books SET analysis=?,processed=? WHERE id=?').run(analysis, processed, id);
+        this.db.prepare(`UPDATE ${queue} SET analysis=?,processed=? WHERE id=?`).run(analysis, processed, id);
       }
     }
-    const previous = this.author(authorId).profile;
+    const rebuilding = queue === 'author_book_reanalysis';
+    const previous = rebuilding
+      ? this.db.prepare("SELECT profile FROM author_book_reanalysis WHERE author_id=? AND status='completed' ORDER BY rowid DESC LIMIT 1").get(authorId)?.profile
+      : this.author(authorId).profile;
     let profile = analysis;
     if (previous) {
-      const request = build(`将新增小说的分析合并进作者档案。保留已有依据，区分跨书共性和单书特例，写出更新后的完整档案。\n\n已有作者档案\n${previous}\n\n新增小说的写作特点\n${analysis}`);
+      const request = build(`把两份笔记合成可用于全新题材的文笔档案。保留能辨认这位作者的细部和落笔顺序，给出观察依据与可执行的写法。跨书反复出现的写法可列为习惯；只在某类场面、某个视角或某一本书出现的手法写明适用条件。遇到反例，分别说明何时采用哪种写法。清除旧档案中对题材、主题、立场和剧情走向的偏好，切勿用抽象形容词取代具体笔法。\n\n已有作者档案\n${previous}\n\n新增小说的写作特点\n${analysis}`);
       if (!fits(provider, request)) throw new HttpError('合并作者档案超出模型上下文，请调整全局模型参数或分析预设后继续。本书分析已保存。');
       profile = await analyze(request);
     }
     // A book becomes part of the profile exactly once. Manual guidance is a separate column.
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('UPDATE authors SET profile=? WHERE id=?').run(profile, authorId);
-      this.db.prepare("UPDATE author_books SET status='completed',error='' WHERE id=?").run(id);
+      if (rebuilding) this.finishReanalysis(authorId, id, profile);
+      else {
+        this.db.prepare('UPDATE authors SET profile=? WHERE id=?').run(profile, authorId);
+        this.db.prepare("UPDATE author_books SET status='completed',error='' WHERE id=?").run(id);
+        // An upload can finish after the user started a rebuild or while it is paused.
+        // Fold its fresh notes into the staged profile too, without rereading the book.
+        this.db.prepare(`INSERT INTO author_book_reanalysis(id,author_id,processed,analysis)
+          SELECT id,author_id,processed,analysis FROM author_books WHERE id=?
+          AND EXISTS (SELECT 1 FROM author_book_reanalysis WHERE author_id=?)`).run(id, authorId);
+      }
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  /** Called inside the book completion transaction. No partial rebuild is visible to writers. */
+  private finishReanalysis(authorId: string, bookId: string, profile: string) {
+    this.db.prepare("UPDATE author_book_reanalysis SET profile=?,status='completed',error='' WHERE id=?").run(profile, bookId);
+    if (this.db.prepare("SELECT 1 FROM author_book_reanalysis WHERE author_id=? AND status<>'completed' LIMIT 1").get(authorId)) return;
+    this.db.prepare('UPDATE author_books SET analysis=r.analysis FROM author_book_reanalysis r WHERE author_books.id=r.id AND r.author_id=?').run(authorId);
+    this.db.prepare('UPDATE authors SET profile=? WHERE id=?').run(profile, authorId);
+    this.db.prepare('DELETE FROM author_book_reanalysis WHERE author_id=?').run(authorId);
   }
 }
 
@@ -200,6 +249,10 @@ export function registerAuthorRoutes(app: FastifyInstance, library: AuthorLibrar
   app.post('/api/authors', async request => library.create(editSchema.parse(request.body)));
   app.get('/api/authors/:id', async request => library.detail(authorParams.parse(request.params).id));
   app.put('/api/authors/:id', async request => library.edit(authorParams.parse(request.params).id, editSchema.extend({ revision: z.number().int().positive() }).parse(request.body)));
+  app.post('/api/authors/:id/reanalyze', async request => {
+    const { resume } = z.object({ resume: z.boolean().default(false) }).strict().parse(request.body ?? {});
+    return library.reanalyze(authorParams.parse(request.params).id, resume);
+  });
   app.post('/api/authors/:id/books', { bodyLimit: MAX_BYTES + 4096 }, async request => {
     const { id } = authorParams.parse(request.params);
     const file = await request.file({ limits: { fileSize: MAX_BYTES } });

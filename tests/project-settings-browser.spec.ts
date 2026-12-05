@@ -46,13 +46,26 @@ for (const width of [1440, 390]) test(`作者仿写：上传两本、合并档�
   await settings.getByLabel('作者名', { exact: true }).fill(name);
   await settings.getByLabel('手写设定（可选）', { exact: false }).fill('手写设定用动作收尾');
   await settings.getByRole('button', { name: '创建作者' }).click();
-  for (const [file, content, result] of [['第一本.txt', '钟声响了三次。', '短句叙事'], ['第二本.txt', '长街尽头的邮局亮起了一盏灯。', '交替使用短句和长句']]) {
+  for (const [file, content, result] of [
+    ['第一本.txt', '钟声响了三次。守卒问车里是谁。老人慢慢卷起帘子。', '让钟声先于问句出现，用可听见的停顿交代时间。'],
+    ['第二本.txt', '舱壁响了两声。领航员问还够不够。他擦了擦仪表盘。“够。”', '先让读者听见物件，再把答话延后一拍。焦灼时以一个短动词收段。'],
+  ]) {
     await settings.getByLabel('上传小说（TXT / EPUB）', { exact: false }).setInputFiles({ name: file, mimeType: 'text/plain', buffer: Buffer.from(content) });
     await settings.getByRole('button', { name: '上传并分析' }).click();
     await expect(settings.locator('.author-analysis').first()).toHaveText(result);
     await expect(settings.getByText(file, { exact: true })).toBeVisible();
   }
   await expect(settings.getByText('已纳入作者档案', { exact: true })).toHaveCount(2);
+  const rebuild = settings.getByRole('button', { name: '从原书重新提炼' });
+  page.once('dialog', dialog => dialog.dismiss());
+  await rebuild.click();
+  await expect(rebuild).toBeEnabled();
+  page.once('dialog', dialog => dialog.accept());
+  const queued = page.waitForResponse(response => response.url().endsWith('/reanalyze') && response.request().method() === 'POST');
+  await rebuild.click();
+  const rebuilding = await (await queued).json();
+  expect(rebuilding.books.map((book: { reanalysis: { status: string } }) => book.reanalysis.status)).toEqual(['queued', 'queued']);
+  await expect(rebuild).toBeEnabled();
   await expect(settings.getByLabel('手写设定（可选）', { exact: false })).toHaveValue('手写设定用动作收尾');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -63,6 +76,7 @@ for (const width of [1440, 390]) test(`作者仿写：上传两本、合并档�
   const modal = page.getByRole('dialog');
   await modal.getByLabel('仿写作者', { exact: true }).selectOption({ label: name });
   await modal.getByLabel('章节标题（可选）', { exact: true }).fill('门前的雨');
+  await modal.getByLabel('这一次，你想写什么？', { exact: true }).fill('写一场当代雨夜的借伞。');
   await page.screenshot({ path: testInfo.outputPath('author-selection.png') });
   await modal.getByRole('button', { name: '开始生成', exact: true }).click();
   await expect.poll(async () => {
@@ -71,7 +85,7 @@ for (const width of [1440, 390]) test(`作者仿写：上传两本、合并档�
   }).toBe('ready');
   await page.reload();
   await page.getByRole('button', { name: `打开作品 ${title}`, exact: true }).click();
-  await expect(page.getByText('雨停了。他把伞递过去，等她走远才转身关门。', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('伞尖磕在门槛上。她问还有多远。他把伞柄往她手里送了送。“过这条街。”', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: '继续创作', exact: true }).click();
   await expect(modal.getByLabel('仿写作者', { exact: true }).locator('option:checked')).toHaveText(name);
   await modal.getByLabel('仿写作者', { exact: true }).selectOption('');

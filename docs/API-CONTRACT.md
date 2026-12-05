@@ -1,6 +1,6 @@
 # 第一阶段内部接口约定
 
-所有接口 /api，cookie session。JSON 错误 {error:string}。时间 ISO。共享类型 shared/types.ts。提示词与写作上下文契约更新于 2026-12-05。
+所有接口 /api，cookie session。JSON 错误 {error:string}。时间 ISO。共享类型 shared/types.ts。提示词与写作上下文契约更新于 2026-12-06。
 
 工作台统一使用完整作者资料。`view=author`、`view=reader` 作为旧客户端参数继续接受，均不改变返回资料和操作权限；省略参数效果相同。阅读视图仅在客户端隐藏思维链与工具调用过程，不过滤资料、图片、任务或 RPG 选项。资料查询上的旧 `chapterId` 参数不再限定阅读进度；正文实体浮窗通过独立的章节资料接口读取章末资料，不改变工作台其他页面范围。章节操作、图片关联和分支起点的 `chapterId` 仍按原规则校验。所有接口继续校验登录、来源和适用的作品／故事线／版本边界。
 
@@ -9,7 +9,8 @@
 - `GET /authors` 返回可选作者列表，每项包含 `id/name/ready`。有已分析的文风或手写设定时 `ready=true`。`POST /authors {name,guidance?}` 创建全局作者，名称为 1–100 个字符，手写设定最多 5000 个字符。
 - `GET /authors/:id` 返回 `{id,name,guidance,profile,revision,books}`。`PUT /authors/:id {name,guidance,revision}` 保存人工修改，版本冲突返回 409。自动分析只更新 `profile`。参考小说列表含文件名、状态、已读进度、总长度、分书分析结果及错误，进度按解析后正文的 UTF-16 长度计。
 - `POST /authors/:id/books` 接收单个 multipart TXT／EPUB 文件，最多 32 MiB，保存原文件并排队分析，返回作者详情。同一作者下正文重复返回 409。状态依次为 `queued`、`running`、`completed`。中断或错误时为 `failed`，可调用 `POST /authors/:id/books/:bookId/retry` 从已保存进度继续。`GET /authors/:id/books/:bookId/file` 下载原文件。这些接口均需登录。
-- 分析使用全局 `authorStyle` 提示词任务和资料提取模型，未选择资料提取供应商时使用全局写作模型。输出为 `{"profile":"完整的写作特点"}`。每段分析结果先保存到对应小说，整书完成后将新结论与已有作者档案合并。标记该书已纳入和发布新档案在同一事务内完成。
+- 分析使用全局 `authorStyle` 提示词任务和资料提取模型，未选择资料提取供应商时使用全局写作模型。输出仍为 `{"profile":"可跨题材使用的文笔档案"}`，最多 5000 个 UTF-16 字符。分段阅读与跨书合并均要求从语言现象提炼笔法、效果和适用场景。正文提示词将自动档案作为行文参考，题材、主题、情节和亲密内容的尺度服从本章要求与故事设定。
+- `POST /authors/:id/reanalyze` 接受空请求或 `{resume:false}`。显式请求后，从已完成分析的原书新建一组重新提炼任务并返回作者详情。无已完成参考书或重复发起返回 409。每本参与的书临时带有 `reanalysis:{status,processed,error}`，原 `analysis` 和作者 `profile` 仍是已发布内容。全部完成后，分书笔记和合并档案在同一事务中发布并清除临时进度。期间新增并完成的书会带着它的新笔记参与合并。失败后传 `{resume:true}` 续接已保存进度，无待恢复任务返回 409。升级和读取档案均不会发起重新提炼。
 - `POST /branches/:id/generate` 接受可选 `authorId`。传 ID 选择作者，传 `null` 关闭仿写，省略沿用故事线已保存的选择。每个新任务捕获当前的作者名、自动文风和手写设定，供正文提示词与中断续写使用。章节成功保存时将这份 `writingAuthor` 快照记入故事版本，分支、回退、备份恢复沿用对应版本。跨实例恢复时若全局库缺少该作者，可继续使用故事中已保存的快照。全局参考小说独立于作品。RPG 的 `POST /jobs/:id/choice` 在章末开启新章时也接受 `authorId`，同一章内的选择沿用原会话。
 
 ## 正文章节资料

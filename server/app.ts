@@ -129,7 +129,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
     if (!traffic.accept(request.ip)) fail('请求过于频繁，请稍后重试。', 429);
     if (path.endsWith('/search') && !searches.accept(request.ip)) fail('搜索过于频繁，请稍后重试。', 429);
     if (['/api/restore', '/api/projects/:id/import', '/api/projects/:id/backup', '/api/authors/:id/books'].includes(path) && !imports.accept(request.ip)) fail('备份或导入操作过于频繁，请稍后重试。', 429);
-    if (['/api/authors/:id/books/:bookId/retry', '/api/settings/models', '/api/settings/test', '/api/sources/:id/generate-rule', '/api/sources/:id/chapter-titles/preview', '/api/branches/:id/chapter-titles/preview'].includes(path) && !models.accept(request.ip)) fail('模型操作过于频繁，请稍后重试。', 429);
+    if (['/api/authors/:id/reanalyze', '/api/authors/:id/books/:bookId/retry', '/api/settings/models', '/api/settings/test', '/api/sources/:id/generate-rule', '/api/sources/:id/chapter-titles/preview', '/api/branches/:id/chapter-titles/preview'].includes(path) && !models.accept(request.ip)) fail('模型操作过于频繁，请稍后重试。', 429);
   });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof z.ZodError) return reply.status(400).send({ error: error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('；') });

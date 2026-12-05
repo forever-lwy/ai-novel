@@ -25,6 +25,9 @@ describe('HTTP boundaries and persistence', () => {
     const create = async (name: string) => (await ctx.app.inject({ method: 'POST', url: '/api/authors', cookies, payload: { name } })).json();
     const author = await create('笔名甲'); const other = await create('笔名乙');
     const path = `/api/authors/${author.id}`;
+    expect((await ctx.app.inject({ method: 'POST', url: `${path}/reanalyze` })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: 'POST', url: `${path}/reanalyze`, cookies })).statusCode).toBe(409);
+    expect((await ctx.app.inject({ method: 'POST', url: `${path}/reanalyze`, cookies, payload: { resume: 'yes' } })).statusCode).toBe(400);
     const upload = (filename: string, content: string | Buffer) => ctx.app.inject({ method: 'POST', url: `${path}/books`, cookies, ...form(filename, content) });
     const bytes = Buffer.from('\uFEFF一句。\r\n又一句。');
     const response = await upload('sample.txt', bytes);

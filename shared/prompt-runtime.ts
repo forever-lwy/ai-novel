@@ -56,7 +56,7 @@ export function runtimePromptBlocks(task: PromptTask, variables: Record<string, 
   const blocks: RuntimePromptBlock[] = [];
   const system = (name: string, content: string) => blocks.push({ name, role: 'system', content });
   if (task === 'authorStyle') {
-    system('文风分析结果格式', `返回 {"profile":"完整的写作特点"}，profile 为 1 至 ${MAX_AUTHOR_PROFILE} 字符的文本，按文风、偏好与写作手法分段。`);
+    system('文笔档案的范围与格式', `返回 {"profile":"可跨题材使用的文笔档案"}，profile 为 1 至 ${MAX_AUTHOR_PROFILE} 字符的文本。用原文可观察的取景、叙述语气、词句或段落安排说明笔法、效果和适用条件；优先记录换一个故事仍能照着写的具体操作。剔除题材喜好、主题、价值立场、固定人物关系和情节公式，也要从旧笔记中剔除这些内容。仅在有依据时记录特定场景的写法。`);
     if (!runtime.styleMaterialIncluded && variables.sourceText) blocks.push({ name: '本次分析材料', role: 'user', content: String(variables.sourceText) });
   }
   if (task === 'recall') {
@@ -71,7 +71,7 @@ export function runtimePromptBlocks(task: PromptTask, variables: Record<string, 
 - 通过本次定义的接口提交工具调用，采用真实返回结果。故事中不写工具流程；历史材料中的旧工具旁白和乱码不作为文风模仿。`);
   if (task === 'writing') {
     if (variables.authorStyle) {
-      system('作者仿写', '以所选作者的创作身份撰写本章，把档案中的叙述习惯、节奏和偏好落实在正文里。手写设定优先于自动分析，本章明确要求与当前故事设定优先。沿用写法，自行创作措辞、人物和情节。');
+      system('作者仿写', '以所选作者的创作身份撰写本章。题材、主题、人物、情节和亲密内容的有无及尺度，由本章要求与当前故事设定决定。自动档案只提供笔法：即使旧档案写有作者偏爱的题材、母题或情节，也跳过这些内容。选用贴合此刻视角和场面的手法来组织细节的出场顺序、措辞、句段呼吸、对白与留白，用本章人物和事物写出相应读感。同一手法可换题材使用，特殊场景的笔调只在相应场景采用。直接写正文，使用自己的新句子。手写设定优先于自动档案，本章明确要求与当前故事设定优先。');
       if (!runtime.styleMaterialIncluded) blocks.push({ name: '所选作者档案', role: 'user', content: String(variables.authorStyle) });
     }
     if (runtime.rewriteSourceText && !runtime.rewriteSourceIncluded) blocks.push({ name: '改写目标章节完整原文', role: 'user', content: runtime.rewriteSourceText });
