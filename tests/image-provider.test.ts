@@ -335,6 +335,15 @@ describe('image model controls and multiple references', () => {
     });
   });
 
+  it.each(['xhigh', 'max'] as const)('sends Gemini image thinking level %s only on models with thinking controls', async thinkingLevel => {
+    const fetchMock = mockFetch(geminiResponse());
+    const config = { ...settings, protocol: 'gemini' as const, model: 'gemini-3-pro-image', thinkingLevel };
+    await generateImage(provider, config, '立绘');
+    expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).generationConfig.thinkingConfig).toEqual({ thinkingLevel: thinkingLevel.toUpperCase() });
+    await expect(generateImage(provider, { ...config, model: 'gemini-2.5-flash-image' }, '立绘')).rejects.toThrow('思考等级');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('honors Nano Banana 2 minimal thinking and 512 output while skipping thought images', async () => {
     const thoughtBytes = Buffer.from([255, 216, 255, 224, 255, 217]);
     const fetchMock = mockFetch(geminiResponse({ content: { parts: [{ thought: true, inlineData: { mimeType: 'image/jpeg', data: thoughtBytes.toString('base64') } }, { inlineData: { mimeType: 'image/png', data: png.toString('base64') } }] } }));

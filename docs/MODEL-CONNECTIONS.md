@@ -89,6 +89,8 @@ Gemini 的可选调用 ID 缺省、为 `null` 或空白时，使用内部编号�
 | 流式 | `stream:true` | `stream:true` | `streamGenerateContent?alt=sse` | `stream:true` |
 | 工具参数流式 | 沿用原生参数增量 | 沿用原生参数增量 | 可选 `toolConfig.functionCallingConfig.streamFunctionCallArguments` | 沿用原生 JSON 增量 |
 
+四种文字协议都可以手动选择 `xhigh` 或 `max`，程序按上表的协议字段发送所选值。Gemini 的可用等级依型号而异，使用兼容网关时以网关实际接受的档位为准。[Gemini 官方思考等级说明](https://ai.google.dev/gemini-api/docs/generate-content/thinking#thinking-levels)
+
 Gemini 的 `thinkingConfig` 放在 `generationConfig` 内，等级与预算不能同时发送。Claude 手动思考用 `thinking.type:enabled`，自适应用 `adaptive`，关闭用 `disabled`。支持范围依型号而异，不猜测网关别名来自动改参。
 
 Gemini 的“工具参数流式”独立于思考摘要和接口流式。启用时，在实际流式且包含工具定义的请求中发送 `toolConfig.functionCallingConfig.streamFunctionCallArguments:true`；关闭明确发送 false，服务默认省略该字段。非流式、无工具请求与其他协议不发送。程序按 `partialArgs` 的 `jsonPath` 合并字符串、数字、布尔与 null，保留调用 ID、思考签名和原始 SSE；结果工具正文随安全分片显示，完整参数与结束状态校验通过前不执行实际工具。未完整、非法或被取消的分片保留已收到草稿，不自动切换协议或重发请求。

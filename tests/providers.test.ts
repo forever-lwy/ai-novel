@@ -291,13 +291,16 @@ describe('streaming adapters and transport diagnostics', () => {
 });
 
 describe('model finish feedback preserved before validation', () => {
-  it.each([false, true])('excludes Gemini thought summaries from text but preserves them in the raw response (stream=%s)', async stream => {
+  it.each([
+    { stream: false, level: 'high' }, { stream: true, level: 'high' },
+    { stream: false, level: 'max' }, { stream: true, level: 'xhigh' },
+  ] as const)('sends Gemini $level thinking and keeps thought summaries separate from text (stream=$stream)', async ({ stream, level }) => {
     const envelope = { candidates: [{ content: { parts: [{ thought: true, text: '摘要专用文本' }, { text: '灯塔恢复了照明。' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 4, thoughtsTokenCount: 3 } };
     const captured = vi.fn();
     const url = await service((_req, res) => stream ? (res.writeHead(200, { 'Content-Type': 'text/event-stream' }), res.end(sse(envelope))) : json(res, envelope));
-    const result = await generateText({ ...config('gemini', url), stream, geminiIncludeThoughts: true, geminiThinking: { mode: 'level', level: 'high' } }, { ...request, onResponse: captured });
+    const result = await generateText({ ...config('gemini', url), stream, geminiIncludeThoughts: true, geminiThinking: { mode: 'level', level } }, { ...request, onResponse: captured });
     expect(result).toEqual({ text: '灯塔恢复了照明。', inputTokens: 5, outputTokens: 7 });
-    expect(requests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'high', includeThoughts: true });
+    expect(requests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: level, includeThoughts: true });
     expect(captured.mock.calls[0][0]).toMatchObject({ text: result.text, diagnostics: { modelOutcome: 'completed', finishReason: 'STOP' } });
     expect(captured.mock.calls[0][0].rawResponse).toContain('摘要专用文本');
   });

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { modelRoles } from '../shared/model-settings.js';
-import type { ProjectSettingsOverrides, PromptTemplateSettings } from '../shared/types.js';
+import { geminiThinkingLevels, type ProjectSettingsOverrides, type PromptTemplateSettings } from '../shared/types.js';
 import { parseTaskSettings, recallTaskSettingsSchema, writingTaskSettingsSchema } from '../shared/task-settings.js';
 import { validatePromptTemplates } from '../shared/prompt-templates.js';
 
@@ -48,7 +48,7 @@ export const modelParametersSchema = z.object({
   presencePenalty: z.number().min(-2).max(2).optional(), frequencyPenalty: z.number().min(-2).max(2).optional(), seed: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
   stopSequences: z.array(z.string().min(1).max(1000)).max(16).optional(), timeoutMs: z.number().int().min(1000).max(3600000).optional(), stream: z.boolean().optional(),
   openaiMaxTokensField: z.enum(['max_tokens', 'max_completion_tokens']).optional(), reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
-  geminiThinking: z.discriminatedUnion('mode', [z.object({ mode: z.literal('level'), level: z.enum(['minimal', 'low', 'medium', 'high']) }).strict(), z.object({ mode: z.literal('budget'), budget: z.number().int().min(-1).max(1000000) }).strict()]).optional(),
+  geminiThinking: z.discriminatedUnion('mode', [z.object({ mode: z.literal('level'), level: z.enum(geminiThinkingLevels) }).strict(), z.object({ mode: z.literal('budget'), budget: z.number().int().min(-1).max(1000000) }).strict()]).optional(),
   geminiIncludeThoughts: z.boolean().optional(),
   geminiStreamFunctionCallArguments: z.boolean().optional(),
   claudeThinking: z.discriminatedUnion('type', [z.object({ type: z.literal('disabled') }).strict(), z.object({ type: z.literal('adaptive') }).strict(), z.object({ type: z.literal('enabled'), budgetTokens: z.number().int().min(1024).max(128000) }).strict()]).optional(),
@@ -63,7 +63,7 @@ export const imageSettingsSchema = z.object({
   promptProviderId: z.string().max(100).optional(), promptModel: modelNameSchema.optional(), promptSystemPrompt: z.string().max(10000).optional(), useCharacterReferences: z.boolean().optional(),
   aspectRatio: z.string().max(30).optional(), imageSize: z.enum(['auto', '512', '1K', '2K', '4K']).optional(), systemInstruction: z.string().max(32000).optional(),
   temperature: z.number().min(0).max(2).optional(), topP: z.number().min(0).max(1).optional(), topK: z.number().int().min(1).max(1000000).optional(), seed: z.number().int().min(-2147483648).max(4294967295).optional(), maxOutputTokens: z.number().int().min(1).max(32768).optional(),
-  thinkingLevel: z.enum(['minimal', 'low', 'medium', 'high']).optional(), includeThoughts: z.boolean().optional(), searchGrounding: z.boolean().optional(),
+  thinkingLevel: z.enum(geminiThinkingLevels).optional(), includeThoughts: z.boolean().optional(), searchGrounding: z.boolean().optional(),
   outputFormat: z.enum(['png', 'jpeg', 'webp']).optional(), outputCompression: z.number().int().min(0).max(100).optional(), background: z.enum(['auto', 'opaque', 'transparent']).optional(), inputFidelity: z.enum(['low', 'high']).optional(), moderation: z.enum(['auto', 'low']).optional(),
   negativePrompt: z.string().max(32000).optional(), steps: z.number().int().min(1).max(100).optional(), guidanceScale: z.number().min(0).max(20).optional(), width: z.number().int().min(16).max(8192).optional(), height: z.number().int().min(16).max(8192).optional(), promptUpsampling: z.boolean().optional(), disableSafetyChecker: z.boolean().optional(),
 }).strict();

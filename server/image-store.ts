@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { Entity, StoryImage, StoryState } from '../shared/types.js';
+import { geminiThinkingLevels, type Entity, type StoryImage, type StoryState } from '../shared/types.js';
 import { readerEntityMaterial } from './reader-materials.js';
 import { imageGroupKey } from '../shared/image-groups.js';
 import { includesChapterVersion } from '../shared/chapter-versions.js';
@@ -13,7 +13,7 @@ const generationParametersSchema = z.object({
   size: z.string().max(50).regex(/^(?:auto|\d+x\d+)$/).optional(), aspectRatio: z.string().max(30).optional(), imageSize: z.enum(['512', '1K', '2K', '4K']).optional(), width: z.number().int().min(64).max(8192).optional(), height: z.number().int().min(64).max(8192).optional(),
   quality: z.enum(['auto', 'low', 'medium', 'high', 'standard', 'hd', 'xhigh', 'max']).optional(),
   systemInstruction: z.string().max(100000).optional(), temperature: z.number().min(0).max(2).optional(), topP: z.number().min(0).max(1).optional(), topK: z.number().int().min(0).max(1000000).optional(), seed: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(), maxOutputTokens: z.number().int().min(1).max(2000000).optional(),
-  thinkingLevel: z.enum(['minimal', 'low', 'medium', 'high']).optional(), includeThoughts: z.boolean().optional(), searchGrounding: z.boolean().optional(),
+  thinkingLevel: z.enum(geminiThinkingLevels).optional(), includeThoughts: z.boolean().optional(), searchGrounding: z.boolean().optional(),
   outputFormat: z.enum(['png', 'jpeg', 'webp']).optional(), outputCompression: z.number().int().min(0).max(100).optional(), background: z.enum(['auto', 'opaque', 'transparent']).optional(), inputFidelity: z.enum(['low', 'high']).optional(), moderation: z.enum(['auto', 'low']).optional(),
   negativePrompt: z.string().max(32000).optional(), steps: z.number().int().min(1).max(10000).optional(), guidanceScale: z.number().min(0).max(100).optional(), promptUpsampling: z.boolean().optional(), disableSafetyChecker: z.boolean().optional(),
 }).strict();

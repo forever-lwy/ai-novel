@@ -20,6 +20,12 @@ describe('optional provider parameters', () => {
     expect(body('gemini', { geminiThinking: { mode: 'budget', budget: -1 } }).generationConfig.thinkingConfig).toEqual({ thinkingBudget: -1 });
     expect(body('gemini', { geminiThinking: { mode: 'level', level: 'low' } }).generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'low' });
   });
+  it.each(['xhigh', 'max'] as const)('sends %s in the thinking field for each text protocol', level => {
+    expect(body('openai-chat', { reasoningEffort: level }).reasoning_effort).toBe(level);
+    expect(body('openai-responses', { reasoningEffort: level }).reasoning).toEqual({ effort: level });
+    expect(body('gemini', { geminiThinking: { mode: 'level', level } }).generationConfig.thinkingConfig).toEqual({ thinkingLevel: level });
+    expect(body('claude', { claudeEffort: level }).output_config).toEqual({ effort: level });
+  });
   it('sends Gemini thought summaries independently and keeps explicit false without changing the thinking mode', () => {
     expect(body('gemini').generationConfig).not.toHaveProperty('thinkingConfig');
     expect(body('gemini', { geminiIncludeThoughts: true, geminiThinking: { mode: 'level', level: 'high' } }).generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'high', includeThoughts: true });
@@ -73,6 +79,9 @@ describe('optional provider parameters', () => {
   ] as Partial<ProviderConfig>[])('rejects incompatible Claude thinking options %j', extra => { expect(() => validateProviderOptions(config('claude', extra))).toThrow(); });
   it('rejects mutually present Gemini level and budget even from an untyped JSON input', () => {
     expect(() => validateProviderOptions(config('gemini', { geminiThinking: { mode: 'level', level: 'low', budget: 1000 } } as any))).toThrow('不能同时');
+  });
+  it('rejects an unrecognized Gemini thinking level before sending', () => {
+    expect(() => body('gemini', { geminiThinking: { mode: 'level', level: 'unknown' } } as any)).toThrow('思考等级无效');
   });
   it('provides a redacted non-network preview of actual headers/body/path', () => {
     const result = buildRequestSnapshot(config('gemini', { apiKey: 'fixture-secret', baseUrl: 'https://example.invalid/v1beta?key=url-secret&route=fixture&access_token=another-secret', stream: true, timeoutMs: 300000, geminiThinking: { mode: 'level', level: 'low' } }), { system: '明确规则', prompt: '完整正文 fixture-secret' });

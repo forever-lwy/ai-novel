@@ -4,7 +4,7 @@ import { imageModelCapabilities } from '../shared/image-capabilities.js';
 describe('image model capabilities', () => {
   it('distinguishes native Nano Banana 2 controls and character-reference budget', () => {
     const stable = imageModelCapabilities({ protocol: 'gemini', model: 'gemini-3.1-flash-image' });
-    expect(stable).toMatchObject({ knownModel: true, referenceMode: 'multiple', maxReferences: 14, maxCharacterReferences: 4, imageSizes: ['512', '1K', '2K', '4K'], thinkingLevels: ['minimal', 'high'], outputFormats: ['jpeg'], dimensionMode: 'aspect-ratio' });
+    expect(stable).toMatchObject({ knownModel: true, referenceMode: 'multiple', maxReferences: 14, maxCharacterReferences: 4, imageSizes: ['512', '1K', '2K', '4K'], thinkingLevels: ['minimal', 'high', 'xhigh', 'max'], outputFormats: ['jpeg'], dimensionMode: 'aspect-ratio' });
     expect(stable.aspectRatios).toContain('1:8');
     expect(stable.supportedParams).toEqual(expect.arrayContaining(['temperature', 'topP', 'topK', 'seed', 'systemInstruction', 'maxOutputTokens', 'imageSize', 'thinkingLevel', 'includeThoughts']));
     expect(stable.supportedParams).not.toContain('searchGrounding');
@@ -12,9 +12,9 @@ describe('image model capabilities', () => {
   });
 
   it('does not borrow text-model thinking controls for Gemini image models', () => {
-    expect(imageModelCapabilities({ protocol: 'gemini', model: 'gemini-3-pro-image' })).toMatchObject({ thinkingLevels: ['high'], imageSizes: ['1K', '2K', '4K'], maxCharacterReferences: 5 });
+    expect(imageModelCapabilities({ protocol: 'gemini', model: 'gemini-3-pro-image' })).toMatchObject({ thinkingLevels: ['high', 'xhigh', 'max'], imageSizes: ['1K', '2K', '4K'], maxCharacterReferences: 5 });
     expect(imageModelCapabilities({ protocol: 'gemini', model: 'gemini-2.5-flash-image' })).toMatchObject({ thinkingLevels: [], imageSizes: [], maxReferences: 3 });
-    expect(imageModelCapabilities({ protocol: 'gemini', model: 'gemini-3.1-flash-lite-image' })).toMatchObject({ thinkingLevels: ['minimal', 'high'], imageSizes: ['1K'], maxCharacterReferences: 0 });
+    expect(imageModelCapabilities({ protocol: 'gemini', model: 'gemini-3.1-flash-lite-image' })).toMatchObject({ thinkingLevels: ['minimal', 'high', 'xhigh', 'max'], imageSizes: ['1K'], maxCharacterReferences: 0 });
   });
 
   it('tracks OpenAI custom size, model quality and reference fidelity separately', () => {

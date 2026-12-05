@@ -1,4 +1,4 @@
-import type { ProviderConfig } from '../shared/types.js';
+import { geminiThinkingLevels, type ProviderConfig } from '../shared/types.js';
 
 export const DEFAULT_MODEL_TIMEOUT_MS = 360_000;
 
@@ -32,7 +32,8 @@ export function validateProviderOptions(config: ProviderConfig, effectiveTokens 
     const thinking = config.geminiThinking;
     if (!thinking || typeof thinking !== 'object') throw new Error('Gemini 思考设置无效。');
     if (thinking.mode === 'level') {
-      if (!['minimal', 'low', 'medium', 'high'].includes(thinking.level) || 'budget' in thinking) throw new Error('Gemini 思考等级与预算不能同时设置。');
+      if ('budget' in thinking) throw new Error('Gemini 思考等级与预算不能同时设置。');
+      if (!geminiThinkingLevels.includes(thinking.level)) throw new Error('Gemini 思考等级无效。');
     } else if (thinking.mode === 'budget') {
       if (!Number.isSafeInteger(thinking.budget) || thinking.budget < -1 || thinking.budget > 1_000_000 || 'level' in thinking) throw new Error('Gemini 思考预算必须是 -1、0 或不超过 1000000 的正整数，且不能同时设置等级。');
     } else throw new Error('Gemini 思考模式无效。');

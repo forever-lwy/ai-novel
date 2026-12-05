@@ -177,7 +177,13 @@ it('rejects stale saves and malformed or provider-bearing overrides without chan
 });
 
 it('persists across database reopen, roundtrips only local overrides through backup and cleans up on deletion', async () => {
-  const ctx = await context(); const overrides = localOverrides(ctx.settings.get());
+  const ctx = await context();
+  const global = ctx.settings.get();
+  global.providers[0].protocol = 'gemini';
+  ctx.settings.save(global);
+  const overrides = localOverrides(global);
+  overrides.tasks!.writing!.modelParameters[0].geminiThinking = { mode: 'level', level: 'xhigh' };
+  overrides.imageSettings = { ...overrides.imageSettings!, protocol: 'gemini', model: 'gemini-3-pro-image', thinkingLevel: 'max' };
   expect(() => checkBackupSize(ctx.store.db, join(ctx.dataDir, 'sources'), ctx.project.id, 8192)).not.toThrow();
   expect((await ctx.save(overrides)).statusCode).toBe(200);
   expect(() => checkBackupSize(ctx.store.db, join(ctx.dataDir, 'sources'), ctx.project.id, 8192)).toThrow('安全容量');

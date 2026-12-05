@@ -33,13 +33,15 @@ export interface ChapterMaterials { branchId: string; chapterId: string; revisio
 export interface Source { id: string; projectId: string; filename: string; format: 'txt' | 'epub'; chapterCount: number; createdAt: string; confirmed: boolean }
 export interface SourcePreview { source: Source; chapters: { title: string; text: string }[] }
 export type ProviderProtocol = 'openai-chat' | 'openai-responses' | 'gemini' | 'claude';
+export const geminiThinkingLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type GeminiThinkingLevel = typeof geminiThinkingLevels[number];
 export interface ModelParameters {
   maxOutputTokens: number; contextTokens: number;
   temperature?: number; topP?: number; topK?: number; presencePenalty?: number; frequencyPenalty?: number; seed?: number; stopSequences?: string[];
   timeoutMs?: number; stream?: boolean;
   openaiMaxTokensField?: 'max_tokens' | 'max_completion_tokens';
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  geminiThinking?: { mode: 'level'; level: 'minimal' | 'low' | 'medium' | 'high' } | { mode: 'budget'; budget: number };
+  geminiThinking?: { mode: 'level'; level: GeminiThinkingLevel } | { mode: 'budget'; budget: number };
   geminiIncludeThoughts?: boolean;
   geminiStreamFunctionCallArguments?: boolean;
   claudeThinking?: { type: 'disabled' } | { type: 'enabled'; budgetTokens: number } | { type: 'adaptive' };
@@ -74,7 +76,7 @@ export interface ImageSettings {
   promptProviderId?: string; promptModel?: string; promptSystemPrompt?: string; useCharacterReferences?: boolean;
   aspectRatio?: string; imageSize?: 'auto' | '512' | '1K' | '2K' | '4K'; systemInstruction?: string;
   temperature?: number; topP?: number; topK?: number; seed?: number; maxOutputTokens?: number;
-  thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high'; includeThoughts?: boolean; searchGrounding?: boolean;
+  thinkingLevel?: GeminiThinkingLevel; includeThoughts?: boolean; searchGrounding?: boolean;
   outputFormat?: 'png' | 'jpeg' | 'webp'; outputCompression?: number; background?: 'auto' | 'opaque' | 'transparent'; inputFidelity?: 'low' | 'high'; moderation?: 'auto' | 'low';
   negativePrompt?: string; steps?: number; guidanceScale?: number; width?: number; height?: number; promptUpsampling?: boolean; disableSafetyChecker?: boolean;
 }

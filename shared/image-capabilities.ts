@@ -1,4 +1,4 @@
-import type { ImageSettings } from './types.js';
+import type { GeminiThinkingLevel, ImageSettings } from './types.js';
 
 export interface ImageModelCapabilities {
   knownModel: boolean;
@@ -18,7 +18,7 @@ export interface ImageModelCapabilities {
   aspectRatios: string[];
   imageSizes: string[];
   qualityOptions: string[];
-  thinkingLevels: string[];
+  thinkingLevels: readonly GeminiThinkingLevel[];
   outputFormats: string[];
   backgroundOptions: string[];
   inputFidelities: string[];
@@ -28,6 +28,8 @@ export interface ImageModelCapabilities {
 const sizes = ['1024x1024', '1024x1536', '1536x1024'];
 const ratios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
 const flashRatios = [...ratios, '1:4', '4:1', '1:8', '8:1'];
+// xhigh and max are opt-in for image services that accept them.
+const highImageThinkingLevels = ['high', 'xhigh', 'max'] as const;
 const sampling: (keyof ImageSettings)[] = ['temperature', 'topP', 'topK', 'seed', 'maxOutputTokens', 'systemInstruction'];
 
 /** Model differences come from the vendors' image guides, not text-model capabilities. */
@@ -54,7 +56,7 @@ export function imageModelCapabilities(config: Pick<ImageSettings, 'protocol' | 
     const knownModel = flash || flashLite || pro || earlier;
     return { ...base, knownModel, referenceMode: 'multiple', maxReferences: flash || flashLite || pro ? 14 : 3, maxCharacterReferences: flash ? 4 : pro ? 5 : flashLite ? 0 : 3,
       dimensionMode: 'aspect-ratio', aspectRatios: flash ? [...flashRatios] : [...ratios], imageSizes: flash ? ['512', '1K', '2K', '4K'] : pro ? ['1K', '2K', '4K'] : flashLite ? ['1K'] : [],
-      thinkingLevels: flash || flashLite ? ['minimal', 'high'] : pro ? ['high'] : [], outputFormats: knownModel ? ['jpeg'] : [],
+      thinkingLevels: flash || flashLite ? ['minimal', ...highImageThinkingLevels] : pro ? highImageThinkingLevels : [], outputFormats: knownModel ? ['jpeg'] : [],
       supportedParams: ['size', 'aspectRatio', ...sampling, ...(knownModel ? ['outputFormat' as const] : []), ...(flash || flashLite || pro ? ['imageSize' as const, 'thinkingLevel' as const, 'includeThoughts' as const] : [])] };
   }
   if (config.protocol === 'together-images') {
