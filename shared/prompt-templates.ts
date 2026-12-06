@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import type { Mode, PromptBlock, PromptMessage, PromptPreset, PromptScope, PromptTask, PromptTemplateSettings, PromptTextFilter, ResponseCarrier, WritingOutputMode } from './types.js';
+import type { Mode, PromptBlock, PromptMessage, PromptPreset, PromptScope, PromptTask, PromptTemplateSettings, TurnPrompts } from './types.js';
 import { legacyPromptTemplates } from './legacy-prompt-templates.js';
 import { previousPromptTemplates } from './previous-prompt-templates.js';
 import { previousGeneralPromptTemplates } from './previous-general-prompt-templates.js';
 import { previousDramatronPromptTemplates } from './previous-dramatron-prompt-templates.js';
-import { runtimePromptBlocks, type PromptRuntime } from './prompt-runtime.js';
+import { isImageDeliveryRule, isTurnTemplate, promptLayout, renderRule, retainRuntimeBlocks, ruleAppliesToTask, ruleVariables, runtimeKeys, runtimeRules, runtimeValues, type PromptRuntime, type RuntimePromptBlock } from './prompt-runtime.js';
+import { auxiliaryPresets, auxiliaryTasks, type AuxiliaryTask } from './auxiliary-prompts.js';
 import { extractionOutputFormat } from './extraction-output.js';
 import { editionTasks, taskPresetsV3 } from './task-prompts-v3.js';
 import { taskPresetsV4 } from './task-prompts-v4.js';
@@ -94,10 +95,10 @@ relations 每条提供 from/to/label/paragraph/visibility，端点使用本次�
 输出：
 {"summary":"林舟来到灯塔，想起三年前住在石桥镇的生活。","entities":[{"kind":"character","name":"林舟","visibility":"public","facts":[{"text":"目前位于灯塔","attribute":"location","temporal":"current","certainty":"fact","visibility":"public","paragraph":12},{"text":"三年前住在石桥镇","attribute":"location","temporal":"past","certainty":"fact","visibility":"public","paragraph":13}]}],"relations":[],"foreshadows":[]}`;
 const legacyTasks = ['writing', 'extraction', 'compression'] as const;
-export const promptTasks = [...editionTasks, 'recall', 'authorStyle'] as const satisfies readonly PromptTask[];
+export const promptTasks = [...editionTasks, 'recall', 'authorStyle', ...auxiliaryTasks] as const satisfies readonly PromptTask[];
 export const promptScopes = ['general', ...promptTasks] as const satisfies readonly PromptScope[];
 export const PROMPT_TEMPLATE_BYTE_LIMIT = 1000000;
-export const promptTaskLabels: Record<PromptTask, string> = { writing: '正文写作', extraction: '资料提取', compression: '摘要压缩', image: '生图提示词', recall: '原文召回', authorStyle: '作者文风分析' };
+export const promptTaskLabels: Record<PromptTask, string> = { writing: '正文写作', extraction: '资料提取', compression: '摘要压缩', image: '生图提示词', recall: '原文召回', authorStyle: '作者文风分析', chapterNaming: '章节自动命名', chapterTitles: '章节标题修复', chapterRule: '分章规则生成', imagePlacement: '插画位置匹配' };
 export const promptScopeLabels: Record<PromptScope, string> = { general: '通用预设', ...promptTaskLabels };
 const writingModes = ['original', 'continuation', 'fanfiction', 'rewrite', 'rpg'] as const satisfies readonly Mode[];
 // Older presets can restrict all four previous modes. Reuse their continuation
@@ -128,6 +129,10 @@ const recallVariables = [
 ];
 export const promptVariables: Record<PromptScope, PromptVariable[]> = {
   general: commonVariables,
+  chapterNaming: [{ key: 'sourceText', label: '本章完整正文（JSON）' }],
+  chapterTitles: [{ key: 'sourceText', label: '章节样本、相邻正文和作者要求（JSON）' }],
+  chapterRule: [{ key: 'sourceText', label: '选中的标题和作者要求（JSON）' }],
+  imagePlacement: [{ key: 'scenes', label: '插画标识和场景描述' }, { key: 'sourceText', label: '带段号的本章正文' }],
   writing: [...commonVariables, ...contextVariables, { key: 'authorStyle', label: '所选作者的名字、文风与手写设定' }, { key: 'mode', label: '创作模式' }, { key: 'maxWords', label: '目标字数' }, { key: 'sourceText', label: '待改写原文' }, { key: 'writingTarget', label: '写作目标与范围' }],
   authorStyle: [{ key: 'projectTitle', label: '上传的小说名称' }, { key: 'sourceText', label: '本次分析要求、已有结论与新增材料' }],
   extraction: [...commonVariables, { key: 'context', label: '名称对照与未揭晓伏笔索引' }, { key: 'extractionIndexText', label: '名称与伏笔索引（可读文本）' }, { key: 'chapterTitle', label: '待整理章节标题' }, { key: 'blockText', label: '带段落编号的本次原文片段' }],
@@ -136,6 +141,7 @@ export const promptVariables: Record<PromptScope, PromptVariable[]> = {
     { key: 'contextText', label: '写作时已有的上下文' }, { key: 'sourceText', label: '改写目标整章与选段范围（如有）' }, ...recallVariables],
   image: [...commonVariables, { key: 'imageInput', label: '完整画面素材、人物参考与允许参数 JSON' }, { key: 'imageInputText', label: '画面素材、参考与参数（可读文本）' }, { key: 'imageSystemPrompt', label: '作者对提示词优化的补充要求' }, { key: 'maxCharacterReferences', label: '最多可用人物参考数' }],
 };
+promptVariables.general = [...new Map(promptTasks.flatMap(task => promptVariables[task]).map(variable => [variable.key, variable])).values()];
 
 const block = (id: string, name: string, role: PromptBlock['role'], content: string): PromptBlock => ({ id, name, role, enabled: true, content });
 const previousAuthorStylePreset: PromptPreset = {
@@ -212,8 +218,12 @@ export function defaultPromptTemplates(): PromptTemplateSettings {
       image: [v3.image],
       recall: [structuredClone(recallPreset)],
       authorStyle: [structuredClone(authorStylePreset)],
+      chapterNaming: [structuredClone(auxiliaryPresets.chapterNaming)], chapterTitles: [structuredClone(auxiliaryPresets.chapterTitles)],
+      chapterRule: [structuredClone(auxiliaryPresets.chapterRule)], imagePlacement: [structuredClone(auxiliaryPresets.imagePlacement)],
     },
-    selected: { ...TASK_V5_PRESET_IDS, recall: recallPreset.id, authorStyle: authorStylePreset.id },
+    selected: { ...TASK_V5_PRESET_IDS, recall: recallPreset.id, authorStyle: authorStylePreset.id,
+      chapterNaming: auxiliaryPresets.chapterNaming.id, chapterTitles: auxiliaryPresets.chapterTitles.id,
+      chapterRule: auxiliaryPresets.chapterRule.id, imagePlacement: auxiliaryPresets.imagePlacement.id },
     taskCatalogVersions: { writing: 4, extraction: 4, compression: 4, image: 4 },
     catalogCleanupVersion: 2,
   };
@@ -231,9 +241,12 @@ const promptBlockSchema = z.object({
   feature: z.enum(['snow', 'literal', 'tavern', 'cot-three', 'cot-single', 'defense-normal', 'defense-laoda', 'defense-v08']).optional(),
   carrierPart: z.enum(['guide', 'description', 'field']).optional(),
   slot: z.literal('task').optional(),
+  runtimeKey: z.enum(runtimeKeys).optional(),
+  taskPosition: z.number().int().min(0).max(80).optional(),
 }).strict();
 export const promptPresetSchema = z.object({
-  id: identifier, name: nonEmptyName, blocks: z.array(promptBlockSchema).min(1).max(80, '每个预设最多 80 个提示词块'),
+  id: identifier, name: nonEmptyName, blocks: z.array(promptBlockSchema).min(1).max(80 + runtimeKeys.length)
+    .refine(blocks => blocks.filter(block => !block.runtimeKey).length <= 80, '每个预设最多 80 个自定义提示词块'),
   variables: z.record(z.string().max(100).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, '变量名须以字母开头，仅包含字母、数字或下划线'), z.string().max(100000)).optional(),
   useGeneral: z.boolean().optional(), generalPresetId: identifier.optional(), writingOutputMode: z.enum(['text', 'tool']).optional(),
   toolTransport: z.boolean().optional(), textFilter: z.enum(['dramatron', 'v08', 'reborn', 'tavern']).optional(),
@@ -241,11 +254,14 @@ export const promptPresetSchema = z.object({
   messageTransform: z.literal('reborn').optional(),
 }).strict();
 const presetList = z.array(promptPresetSchema).min(1, '每个任务至少保留一个预设').max(20, '每个任务最多 20 个预设');
+const auxiliaryList = (task: AuxiliaryTask) => presetList.default(() => [structuredClone(auxiliaryPresets[task])]);
 const templateShape = z.object({
   // Older catalogs lacked image, recall or a general framework. The standalone
   // historical image preset can acquire its later editions during normalization.
-  presets: z.object({ writing: presetList, planning: presetList.optional(), extraction: presetList, compression: presetList, image: presetList.default(() => defaultPromptTemplates().presets.image.filter(preset => preset.id === 'default-image-v3')), recall: presetList.default(() => [structuredClone(recallPreset)]), authorStyle: presetList.default(() => [structuredClone(authorStylePreset)]) }).strict(),
-  selected: z.object({ writing: identifier, planning: identifier.optional(), extraction: identifier, compression: identifier, image: identifier.default('default-image-v3'), recall: identifier.default(recallPreset.id), authorStyle: identifier.default(authorStylePreset.id) }).strict(),
+  presets: z.object({ writing: presetList, planning: presetList.optional(), extraction: presetList, compression: presetList, image: presetList.default(() => defaultPromptTemplates().presets.image.filter(preset => preset.id === 'default-image-v3')), recall: presetList.default(() => [structuredClone(recallPreset)]), authorStyle: presetList.default(() => [structuredClone(authorStylePreset)]),
+    chapterNaming: auxiliaryList('chapterNaming'), chapterTitles: auxiliaryList('chapterTitles'), chapterRule: auxiliaryList('chapterRule'), imagePlacement: auxiliaryList('imagePlacement') }).strict(),
+  selected: z.object({ writing: identifier, planning: identifier.optional(), extraction: identifier, compression: identifier, image: identifier.default('default-image-v3'), recall: identifier.default(recallPreset.id), authorStyle: identifier.default(authorStylePreset.id),
+    chapterNaming: identifier.default(auxiliaryPresets.chapterNaming.id), chapterTitles: identifier.default(auxiliaryPresets.chapterTitles.id), chapterRule: identifier.default(auxiliaryPresets.chapterRule.id), imagePlacement: identifier.default(auxiliaryPresets.imagePlacement.id) }).strict(),
   general: z.object({ presets: presetList, selected: identifier, catalogVersion: z.number().int().min(0).max(9).optional() }).strict().optional(),
   taskCatalogVersions: z.object({ writing: z.number().int().min(0).max(4).optional(), extraction: z.number().int().min(0).max(4).optional(), compression: z.number().int().min(0).max(4).optional(), image: z.number().int().min(0).max(4).optional() }).strict().optional(),
   catalogCleanupVersion: z.number().int().min(0).max(2).optional(),
@@ -256,7 +272,7 @@ const legacyBuiltInKeys = new Set(['projectTitle', 'premise', 'chapterNumber', '
 const builtInKeys = new Set([...legacyBuiltInKeys, 'imageInput', 'imageSystemPrompt', 'maxCharacterReferences']);
 const readableAliasKeys = new Set(['storyMaterialsText', 'recentChaptersText', 'continuationAnchorText', 'contextText', 'extractionIndexText', 'imageInputText']);
 // These task inputs can share names with custom variables in older general presets.
-const scopedKeys = new Set([...readableAliasKeys, 'authorStyle', ...recallVariables.map(variable => variable.key)]);
+const scopedKeys = new Set([...readableAliasKeys, 'authorStyle', 'scenes', 'imageInput', 'imageSystemPrompt', 'maxCharacterReferences', ...recallVariables.map(variable => variable.key)]);
 const scopedOverrides = (preset: PromptPreset) => Object.fromEntries(Object.entries(preset.variables ?? {}).filter(([key]) => scopedKeys.has(key)));
 const variablePattern = /\{\{([^{}]*)\}\}/g;
 const appliesToMode = (value: PromptBlock, mode: string | undefined) => !value.modes?.length || value.modes.includes(mode as Mode);
@@ -291,23 +307,44 @@ export const promptTemplateSchema = templateShape.superRefine((settings, context
       if (task === 'general' && preset.useGeneral !== undefined) addIssue([...path, 'useGeneral'], '通用预设不能再次嵌套通用预设');
       if (preset.generalPresetId && (task === 'general' || !settings.general?.presets.some(value => value.id === preset.generalPresetId))) addIssue([...path, 'generalPresetId'], '引用的通用预设不存在');
       const blockIds = new Set<string>();
+      const ruleKeys = new Set<string>();
       for (const [blockIndex, value] of preset.blocks.entries()) {
         const blockPath = [...path, 'blocks', blockIndex];
         if (blockIds.has(value.id)) addIssue([...blockPath, 'id'], '同一预设内的提示词块标识不能重复');
-        blockIds.add(value.id); countText(value.id); countText(value.name); countText(value.content);
+        blockIds.add(value.id);
+        const key = value.runtimeKey;
+        if (key) {
+          if (ruleKeys.has(key) || value.slot || value.carrierPart || value.feature || task !== 'general' && !ruleAppliesToTask(key, task)) addIssue(blockPath, '条件提示词块的类型重复或与任务不符');
+          ruleKeys.add(key);
+          // Built-in blocks are also available implicitly to catalogs already at the text limit.
+          if (value.content !== runtimeRules[key].content) countText(value.content);
+          if (value.name !== runtimeRules[key].name) countText(value.name);
+          if (value.id !== 'runtime-' + key) countText(value.id);
+          if ((isImageDeliveryRule(key) || isTurnTemplate(key)) && value.role !== runtimeRules[key].role) addIssue(blockPath, '此块使用对应接口的固定消息角色');
+          let section: string | undefined;
+          for (const tag of value.content.matchAll(/\{\{([#/])(\w+)\}\}/g)) {
+            if (tag[1] === '#' && !section) section = tag[2];
+            else if (tag[1] === '/' && section === tag[2]) section = undefined;
+            else { addIssue(blockPath, '条件段须按名称成对使用，不能嵌套'); break; }
+          }
+          if (section) addIssue(blockPath, `条件段 ${section} 缺少结束标记`);
+        } else { countText(value.id); countText(value.name); countText(value.content); }
         if (task !== 'writing' && value.modes?.length) addIssue([...blockPath, 'modes'], '创作模式条件只适用于正文写作任务');
         if (task !== 'general' && value.tasks?.length) addIssue([...blockPath, 'tasks'], '适用任务条件只适用于通用预设');
         if (value.slot && (task !== 'general' || value.content.trim())) addIssue([...blockPath, 'slot'], '任务插槽只能位于通用预设，且不能包含文本');
+        if (value.taskPosition !== undefined && (task !== 'general' || value.slot || isTurnTemplate(key) || isImageDeliveryRule(key))) addIssue(blockPath, '只有通用预设的文字消息块可以插入任务内部');
         if (value.carrierPart && task !== 'general') addIssue([...blockPath, 'carrierPart'], '归档工具引导只适用于通用预设');
         for (const match of ['snow', 'literal', 'tavern'].includes(value.feature ?? '') ? [] : value.content.matchAll(variablePattern)) {
           const key = match[1].trim();
-          if (!validVariables.has(key)) addIssue([...blockPath, 'content'], `此任务没有变量 {{${key}}}`);
+          const ruleKey = value.runtimeKey;
+          const ruleVariable = ruleKey && ruleVariables(ruleKey).includes(key);
+          if (!ruleVariable && (isTurnTemplate(ruleKey) || (isImageDeliveryRule(ruleKey) ? !Object.hasOwn(customVariables, key) : !validVariables.has(key)))) addIssue([...blockPath, 'content'], `此任务没有变量 {{${key}}}`);
         }
       }
       for (const group of [['cot-three', 'cot-single'], ['defense-normal', 'defense-laoda']]) {
         if (preset.blocks.filter(value => value.enabled && group.includes(value.feature ?? '')).length > 1) addIssue([...path, 'blocks'], group[0] === 'cot-three' ? '三段与单段输出结构只能启用一个' : '普通与牢大防空回只能启用一个');
       }
-      const userAvailable = (mode?: string) => preset.blocks.some(value => value.enabled && value.role === 'user' && value.content.trim() && appliesToMode(value, presetMode(preset, mode)));
+      const userAvailable = (mode?: string) => preset.blocks.some(value => !value.runtimeKey && value.enabled && value.role === 'user' && value.content.trim() && appliesToMode(value, presetMode(preset, mode)));
       if (task === 'general') {
         if (preset.blocks.filter(value => value.slot === 'task' && value.enabled).length !== 1) addIssue([...path, 'blocks'], '通用预设必须有且只有一个启用的任务插槽');
       } else if (task === 'writing') {
@@ -315,7 +352,7 @@ export const promptTemplateSchema = templateShape.superRefine((settings, context
       } else if (!userAvailable()) addIssue([...path, 'blocks'], '每个预设至少需要一个启用的非空 user 消息块');
     }
     if (!ids.has(selected)) addIssue(task === 'general' ? ['general', 'selected'] : ['selected', task], '当前选中的提示词预设不存在');
-    const addedDefault = task === 'recall' ? recallPreset : task === 'authorStyle' ? authorStylePreset : undefined;
+    const addedDefault = task === 'recall' ? recallPreset : task === 'authorStyle' ? authorStylePreset : auxiliaryPresets[task as AuxiliaryTask];
     if (addedDefault && presets.length === 1 && (JSON.stringify(presets[0]) === JSON.stringify(addedDefault)
       || task === 'authorStyle' && JSON.stringify(presets[0]) === JSON.stringify(previousAuthorStylePreset))) implicitBytes += totalBytes - startBytes;
   }
@@ -328,12 +365,24 @@ export function validatePromptTemplates(value: unknown, previous?: PromptTemplat
   const incoming = value as Partial<PromptTemplateSettings> | undefined;
   if (incoming?.presets && incoming.selected) {
     const presets = { ...incoming.presets }; const selected = { ...incoming.selected };
-    for (const task of ['recall', 'authorStyle'] as const) {
+    for (const task of ['recall', 'authorStyle', ...auxiliaryTasks] as const) {
       const hasCatalog = Object.hasOwn(presets, task);
       if (hasCatalog !== Object.hasOwn(selected, task)) throw new Error(`${promptTaskLabels[task]}的预设目录与当前选择须一起提供。`);
       if (!hasCatalog && previous?.presets[task]) { presets[task] = previous.presets[task]; selected[task] = previous.selected[task]; }
     }
-    value = { ...incoming, presets, selected };
+    let general = incoming.general;
+    if (previous && !Object.hasOwn(incoming.presets, 'chapterRule')) {
+      // A form opened before the upgrade cannot express condition blocks. Keep saved rules next to their surviving anchors.
+      const retainRules = (list: PromptPreset[], saved?: PromptPreset[]) => list.map(preset => {
+        if (!preset || !Array.isArray(preset.blocks) || preset.blocks.some(block => !block)) return preset;
+        const old = saved?.find(item => item.id === preset.id);
+        if (!old || preset.blocks.some(block => block.runtimeKey) || !old.blocks.some(block => block.runtimeKey)) return preset;
+        return { ...preset, blocks: retainRuntimeBlocks(preset.blocks, old.blocks) };
+      });
+      if (general && Array.isArray(general.presets)) general = { ...general, presets: retainRules(general.presets, previous.general?.presets) };
+      for (const task of promptTasks) if (Array.isArray(incoming.presets[task])) presets[task] = retainRules(presets[task], previous.presets[task]);
+    }
+    value = { ...incoming, presets, selected, ...(general ? { general } : {}) };
   }
   const result = promptTemplateSchema.safeParse(value);
   if (result.success) return result.data;
@@ -446,8 +495,30 @@ export function promptPresetVariables(task: PromptScope, preset?: PromptPreset):
   return [...promptVariables[task].filter(variable => !scopedKeys.has(variable.key) || !Object.hasOwn(preset?.variables ?? {}, variable.key)), ...Object.keys(preset?.variables ?? {}).map(key => ({ key, label: `自定义变量 · ${key}` }))];
 }
 
+/** The image API receives one text prompt. Its blocks use the image task's effective framework and real attachment order. */
+export function imageDeliveryPrompts(config?: PromptTemplateSettings) {
+  const settings = normalizePromptTemplates(config);
+  const task = activePromptPreset(settings, 'image');
+  const owner = task.useGeneral === false ? task : settings.general!.presets.find(value => value.id === task.generalPresetId) ?? activePromptPreset(settings, 'general');
+  const layout = promptLayout(owner, task.useGeneral === false ? 'image' : 'general').filter(block =>
+    block.enabled && isImageDeliveryRule(block.runtimeKey) && (!block.tasks?.length || block.tasks.includes('image')));
+  const label = (key: 'portraitLabel' | 'referenceLabel', values: Record<string, string | number>) =>
+    renderRule(layout.find(block => block.runtimeKey === key)?.content ?? '', { ...owner.variables, ...values });
+  return {
+    portraitLabel: (name: string) => label('portraitLabel', { characterName: name }),
+    compose(picturePrompt: string, pictureStyle: string, references: string[]) {
+      const referenceList = references.map((referenceLabel, index) => label('referenceLabel', { referenceLabel, referenceNumber: index + 1 })).filter(Boolean).join('\n');
+      const values = { ...owner.variables, picturePrompt, pictureStyle, referenceList };
+      return layout.flatMap(block => {
+        if (block.runtimeKey === 'pixelPrompt' || block.runtimeKey === 'pixelStyle' && pictureStyle || block.runtimeKey === 'pixelReferences' && referenceList) return renderRule(block.content, values);
+        return [];
+      }).filter(text => text.trim()).join('\n\n');
+    },
+  };
+}
+
 /** Replacement is one pass: braces inside story data or custom values remain literal. */
-export function compilePrompt(config: PromptTemplateSettings | undefined, task: PromptTask, variables: Record<string, string | number | undefined>, runtime: PromptRuntime = {}): { system: string; prompt: string; messages: PromptMessage[]; textFilter?: PromptTextFilter; writingOutputMode?: WritingOutputMode; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn' } {
+function assemblePrompt(config: PromptTemplateSettings | undefined, task: PromptTask, variables: Record<string, string | number | undefined>, runtime: PromptRuntime, includeRuntime: boolean) {
   variables = prepareReadablePromptVariables(task, variables);
   if (task === 'recall' && !variables.rpgContext) variables.rpgContext = [
     runtime.rpg && `RPG 角色与场景：${JSON.stringify(runtime.rpg)}`,
@@ -482,37 +553,93 @@ export function compilePrompt(config: PromptTemplateSettings | undefined, task: 
   };
   const nativeSubmission = writingOutputMode === 'tool' || structured;
   const applies = (value: PromptBlock) => value.enabled && (!value.carrierPart || responseCarrier?.archive) && (!value.tasks?.length || value.tasks.includes(task)) && (!value.feature?.startsWith('cot-') || task === 'writing') && (!value.feature?.startsWith('defense-') || !nativeSubmission);
-  const taskMessages = preset.blocks.filter(value => applies(value) && (task !== 'writing' || appliesToMode(value, presetMode(preset, String(variables.mode ?? 'original')))))
-    .map(value => expand(value, preset));
+  const ordinary = (value: PromptBlock) => !value.runtimeKey && applies(value);
+  const appliesToWriting = (value: PromptBlock) => task !== 'writing' || appliesToMode(value, presetMode(preset, String(variables.mode ?? 'original')));
+  // Evaluate macros once, in their established order. Material fallbacks inspect these same expanded messages.
+  const taskBlocks = preset.blocks.filter(value => ordinary(value) && appliesToWriting(value));
+  const byBlock = new Map<PromptBlock, PromptMessage>(taskBlocks.map(value => [value, expand(value, preset)]));
+  const taskMessages = taskBlocks.map(value => byBlock.get(value)!);
   if (!taskMessages.some(message => message.role === 'user' && message.content.trim())) throw new Error(`${promptTaskLabels[task]}的提示词变量展开后没有非空 user 消息，请检查启用状态、模式条件和变量值。`);
-  const messages = (preset.useGeneral === false ? taskMessages : general.blocks.filter(applies).flatMap(value => value.slot === 'task' ? taskMessages : [expand(value, general)]))
-    .filter(message => message.content.trim());
-  if (!messages.some(message => message.role === 'user')) throw new Error(`${promptTaskLabels[task]}的提示词变量展开后没有非空 user 消息，请检查启用状态、模式条件和变量值。`);
-  return {
-    system: messages.filter(message => message.role === 'system').map(message => message.content).join('\n'),
-    prompt: messages.filter(message => message.role === 'user').map(message => message.content).join('\n'),
-    messages,
-    ...(textFilter ? { textFilter } : {}), ...(writingOutputMode ? { writingOutputMode } : {}), ...(responseCarrier ? { responseCarrier } : {}), ...(messageTransform ? { messageTransform } : {}),
-  };
-}
-
-/** Shared template/runtime assembly; the wire preview also includes provider-side chapter reminders. */
-export function compileTaskPrompt(config: PromptTemplateSettings | undefined, task: PromptTask, variables: Record<string, string | number | undefined>, runtime: PromptRuntime = {}) {
-  variables = prepareReadablePromptVariables(task, variables);
-  const compiled = compilePrompt(config, task, variables, runtime);
-  const writingOutputMode = compiled.writingOutputMode;
-  const includesMaterial = (value: string | number | undefined) => Boolean(value && compiled.messages.some(message => message.content.includes(String(value))));
-  const runtimeBlocks = runtimePromptBlocks(task, variables, {
-    ...runtime, writingOutputMode, responseCarrier: compiled.responseCarrier,
+  const standalone = preset.useGeneral === false;
+  const owner = standalone ? preset : general;
+  if (!standalone) for (const value of general.blocks.filter(ordinary)) if (!value.slot) byBlock.set(value, expand(value, general));
+  const ordinaryMessages = [...byBlock.values()];
+  const includesMaterial = (text: string | number | undefined) => Boolean(text && ordinaryMessages.some(message => message.content.includes(String(text))));
+  const context: PromptRuntime = { ...runtime, writingOutputMode, responseCarrier,
     rewriteSourceIncluded: includesMaterial(runtime.rewriteSourceContent), continuationAnchorIncluded: includesMaterial(variables.continuationAnchorText),
     recallCandidatesIncluded: task === 'recall' && includesMaterial(variables.recallCandidates),
     styleMaterialIncluded: task === 'authorStyle' ? includesMaterial(variables.sourceText) : task === 'writing' && includesMaterial(variables.authorStyle),
-  });
-  const messages: PromptMessage[] = [];
-  for (const message of [...compiled.messages, ...runtimeBlocks.filter(block => block.role === 'system'), ...runtimeBlocks.filter(block => block.role !== 'system')]) {
-    const previous = message.role === 'system' ? undefined : [...messages].reverse().find(value => value.role !== 'system');
-    if (!compiled.responseCarrier && !compiled.messageTransform && previous?.role === message.role && message.role !== 'system') previous.content += `\n\n${message.content}`;
-    else messages.push({ role: message.role, content: message.content, ...(message.carrierPart ? { carrierPart: message.carrierPart } : {}), ...(message.tavernDialogue ? { tavernDialogue: true } : {}) });
+  };
+  // Older author templates could omit the writing target altogether.
+  if (!includesMaterial(variables.writingTarget) && !runtime.rewriteSourceText && !owner.blocks.some(block =>
+    block.runtimeKey && ['opening', 'continuation', 'rewriteChapter', 'rewriteSelection'].includes(block.runtimeKey))) context.writingTargetType = undefined;
+  if (task === 'image' && variables.imageInput) {
+    try {
+      const material = JSON.parse(String(variables.imageInput));
+      context.imageKind ??= material?.kind;
+      context.manualImageReferences ??= material?.referenceSelection === 'manual';
+    } catch { /* Legacy presets can supply free-form image material. */ }
   }
-  return { system: messages.filter(message => message.role === 'system').map(message => message.content).join('\n'), prompt: messages.filter(message => message.role === 'user').map(message => message.content).join('\n'), messages, runtimeBlocks, ...(compiled.textFilter ? { textFilter: compiled.textFilter } : {}), ...(writingOutputMode ? { writingOutputMode } : {}), ...(compiled.responseCarrier ? { responseCarrier: compiled.responseCarrier } : {}), ...(compiled.messageTransform ? { messageTransform: compiled.messageTransform, presetMessageCount: compiled.messages.length } : {}), ...(task === 'extraction' ? { structuredOutput: extractionOutputFormat(runtime.extractionOutputMode) } : {}) };
+  const values = { ...owner.variables, ...runtimeValues(variables, context) };
+  const runtimeBlocks: RuntimePromptBlock[] = [];
+  const turnPrompts: TurnPrompts = { review: '', budget: '', resume: '', recovered: '', order: [] };
+  const messages: PromptMessage[] = [];
+  let presetMessageCount = 0;
+  const explicitLayout = owner.blocks.some(value => value.runtimeKey || value.taskPosition !== undefined);
+  const add = (message: PromptMessage, fromPreset: boolean) => {
+    if (!message.content.trim()) return;
+    // Old catalogs grouped dialogue across system messages. An explicitly arranged layout preserves every position.
+    const previous = explicitLayout ? messages.at(-1) : [...messages].reverse().find(value => value.role !== 'system');
+    if (includeRuntime && !responseCarrier && !messageTransform && message.role !== 'system' && previous?.role === message.role) previous.content += '\n\n' + message.content;
+    else messages.push({ ...message });
+    if (fromPreset) presetMessageCount = messages.length;
+  };
+  const layout = includeRuntime ? promptLayout(owner, standalone ? task : 'general') : owner.blocks;
+  const inTask = layout.filter(block => block.taskPosition !== undefined && (includeRuntime || !block.runtimeKey));
+  const ordered = standalone ? layout : layout.flatMap(block => {
+    if (block.taskPosition !== undefined) return [];
+    if (!block.slot) return [block];
+    if (!applies(block)) return [];
+    return [...taskBlocks.flatMap((item, index) => [...inTask.filter(value => value.taskPosition === index), item]),
+      ...inTask.filter(value => value.taskPosition! >= taskBlocks.length)];
+  });
+  for (const block of ordered) {
+    if (!applies(block) || standalone && !appliesToWriting(block)) continue;
+    const key = block.runtimeKey;
+    if (!key) { const message = byBlock.get(block); if (message) add(message, true); continue; }
+    if (!includeRuntime || isImageDeliveryRule(key) || !ruleAppliesToTask(key, task)) continue;
+    const rule = runtimeRules[key];
+    if (rule.applies && !rule.applies({ task, variables, runtime: context })) continue;
+    if (key === 'budget' || key === 'resume' || key === 'recovered') {
+      turnPrompts[key] = block.content;
+      turnPrompts.order!.push(key);
+      continue;
+    }
+    const message: PromptMessage = { role: block.role, content: renderRule(block.content, values, { portrait: !!context.illustrations?.portrait, cg: !!context.illustrations?.cg, style: !!context.drawingStyle, guidance: !!context.drawingGuidance }) };
+    if (!message.content.trim()) continue;
+    runtimeBlocks.push({ ...message, name: block.name });
+    if (key === 'review') turnPrompts.review = message.content;
+    if (key === 'archiveRequest') message.archiveInstruction = 'request';
+    if (key === 'archiveWriting') message.archiveInstruction = 'delivery';
+    if (key === 'archiveJson') message.archiveInstruction = 'jsonDelivery';
+    add(message, false);
+  }
+  if (!messages.some(message => message.role === 'user')) throw new Error(`${promptTaskLabels[task]}的提示词变量展开后没有非空 user 消息，请检查启用状态、模式条件和变量值。`);
+  return {
+    system: messages.filter(message => message.role === 'system').map(message => message.content).join('\n'),
+    prompt: messages.filter(message => message.role === 'user').map(message => message.content).join('\n'), messages,
+    ...(textFilter ? { textFilter } : {}), ...(writingOutputMode ? { writingOutputMode } : {}), ...(responseCarrier ? { responseCarrier } : {}), ...(messageTransform ? { messageTransform, presetMessageCount } : {}),
+    runtimeBlocks, ...(task === 'writing' ? { turnPrompts } : {}),
+  };
+}
+
+/** Template-only view for callers editing ordinary blocks. */
+export function compilePrompt(config: PromptTemplateSettings | undefined, task: PromptTask, variables: Record<string, string | number | undefined>, runtime: PromptRuntime = {}) {
+  const { runtimeBlocks, turnPrompts, ...compiled } = assemblePrompt(config, task, variables, runtime, false);
+  return compiled;
+}
+
+export function compileTaskPrompt(config: PromptTemplateSettings | undefined, task: PromptTask, variables: Record<string, string | number | undefined>, runtime: PromptRuntime = {}) {
+  return { ...assemblePrompt(config, task, variables, runtime, true), compiledInstructions: true as const,
+    ...(task === 'extraction' ? { structuredOutput: extractionOutputFormat(runtime.extractionOutputMode) } : {}) };
 }

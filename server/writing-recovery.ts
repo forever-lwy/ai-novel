@@ -57,6 +57,6 @@ export function recoverWritingConversation(job: Job, output: ModelOutputRecord |
     protocol: provider.protocol, model: provider.model, body, round: cursor.round, callCount: cursor.callCount,
     text: draft.slice(0, cursor.proseLength), inputTokens: 0, outputTokens: 0,
     writingOutputMode: request.writingOutputMode, textFilter: request.textFilter, responseCarrier: request.responseCarrier,
-    messageTransform: request.messageTransform, extensionLoads: snapshot.writingTurn?.extensionLoads,
+    messageTransform: request.messageTransform, extensionLoads: snapshot.writingTurn?.extensionLoads, turnPrompts: request.turnPrompts,
   };
 }

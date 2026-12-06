@@ -17,10 +17,12 @@ export function formatSerializedPromptMaterial(value: unknown): string {
 function extractionIndexText(value: unknown): string {
   if (typeof value === 'string') {
     const lines = value.split(/\r?\n/);
-    if (lines.length === 2 && lines[0].startsWith(EXTRACTION_INDEX_PREFIXES.entities) && lines[1].startsWith(EXTRACTION_INDEX_PREFIXES.foreshadows)) {
+    const prefixes = [EXTRACTION_INDEX_PREFIXES, { entities: '名称对照（仅用于统一称呼，不是新增事实的证据）：', foreshadows: '尚未揭晓的伏笔索引（不可据此推断答案）：' }]
+      .find(pair => lines.length === 2 && lines[0].startsWith(pair.entities) && lines[1].startsWith(pair.foreshadows));
+    if (prefixes) {
       try {
-        const entities: unknown = JSON.parse(lines[0].slice(EXTRACTION_INDEX_PREFIXES.entities.length));
-        const foreshadows: unknown = JSON.parse(lines[1].slice(EXTRACTION_INDEX_PREFIXES.foreshadows.length));
+        const entities: unknown = JSON.parse(lines[0].slice(prefixes.entities.length));
+        const foreshadows: unknown = JSON.parse(lines[1].slice(prefixes.foreshadows.length));
         if (Array.isArray(entities) && Array.isArray(foreshadows)) return formatExtractionIndex(entities, foreshadows);
       } catch { /* Author text or incomplete legacy data remains literal. */ }
     }

@@ -63,12 +63,12 @@ export function formatWritingMaterials(materials: Record<string, unknown>): stri
 }
 
 export const EXTRACTION_INDEX_PREFIXES = {
-  entities: '名称对照（仅用于统一称呼，不是新增事实的证据）：',
-  foreshadows: '尚未揭晓的伏笔索引（不可据此推断答案）：',
+  entities: '名称对照：',
+  foreshadows: '尚未揭晓的伏笔索引：',
 } as const;
 
 export function formatExtractionIndex(entities: unknown, foreshadows: unknown): string {
-  return `## 名称对照\n仅用于统一称呼，不是新增事实的证据。\n\n${formatPromptMaterial(entities)}\n\n## 尚未揭晓的伏笔索引\n不可据此推断答案。\n\n${formatPromptMaterial(foreshadows)}`;
+  return `## 名称对照\n\n${formatPromptMaterial(entities)}\n\n## 尚未揭晓的伏笔索引\n\n${formatPromptMaterial(foreshadows)}`;
 }
 
 const structuredValue = (value: unknown): unknown => {
@@ -91,7 +91,7 @@ export function formatRecentChapters(value: unknown): string {
 
 export function formatContinuationAnchor(value: unknown): string {
   const anchor = structuredValue(value);
-  if (anchor === null || anchor === undefined) return '尚无已保存正文，从作者设定开始。';
+  if (anchor === null || anchor === undefined) return '尚无已保存正文。';
   if (!object(anchor) || typeof anchor.ending !== 'string') return formatPromptMaterial(anchor);
   const { chapterId, title, ending, instruction, ...extra } = anchor;
   const metadata = formatPromptMaterial({ ...(chapterId !== undefined ? { chapterId } : {}), ...(title !== undefined && typeof title !== 'string' ? { title } : {}), ...extra,

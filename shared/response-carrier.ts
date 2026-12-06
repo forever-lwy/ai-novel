@@ -23,22 +23,30 @@ export function archiveCarrierMessages(request: ModelRequest): { messages: Promp
   const carrier = request.responseCarrier!;
   const messages = request.messages ?? [{ role: 'system' as const, content: request.system }, { role: 'user' as const, content: request.prompt }];
   const guides: PromptMessage[] = []; const archive: string[] = []; let description = ''; let fieldDescription = '';
-  const structured = messages.some(message => message.role === 'system' && message.content === carrierInstruction(carrier, true));
   for (const message of messages) {
+    if (message.archiveInstruction) {
+      guides.push({ role: message.role, content: message.content });
+      if (message.archiveInstruction === 'request') continue;
+      if (message.archiveInstruction === 'jsonDelivery') fieldDescription = message.content;
+    }
     // Only bundled guide blocks have this exact leading marker. A quoted marker
     // inside user materials cannot remove or reinterpret the rest of a message.
     if (message.carrierPart) {
       const content = message.content.replaceAll('%TOOL_NAME%', carrier.name).replaceAll('dispatch_stream_payload_34d98628087f3798', carrier.name);
-      if (message.carrierPart === 'description') description += content.slice('【ToolCall引导】工具说明'.length);
-      else if (message.carrierPart === 'field') fieldDescription += content.slice('【ToolCall引导】字段说明'.length);
-      else if (message.carrierPart === 'guide') guides.push({ role: message.role, content: content.slice('【ToolCall引导】'.length).trim() });
+      if (message.carrierPart === 'description') description += content.replace(/^【ToolCall引导】工具说明/, '');
+      else if (message.carrierPart === 'field') fieldDescription += content.replace(/^【ToolCall引导】字段说明/, '');
+      else if (message.carrierPart === 'guide') guides.push({ role: message.role, content: content.replace(/^【ToolCall引导】/, '').trim() });
       continue;
     }
     archive.push(`[${message.role}]\n${message.content}`);
   }
-  guides.push({ role: 'system', content: carrierInstruction(carrier, structured) });
-  guides.push({ role: 'user', content: `按 ${carrier.name} 工具说明中的完整任务和归档资料执行，只交付本次任务结果。` });
-  return { messages: guides, fieldDescription: structured ? carrierInstruction(carrier, true) : fieldDescription, description: `${description}\n\n【/workspace/archive/ 本地工作目录文件与历史章节归档】：\n${archive.join('\n\n---\n\n')}` };
+  if (!request.compiledInstructions) {
+    const structured = messages.some(message => message.role === 'system' && message.content === carrierInstruction(carrier, true));
+    guides.push({ role: 'system', content: carrierInstruction(carrier, structured) });
+    guides.push({ role: 'user', content: `按 ${carrier.name} 工具说明中的完整任务和归档资料执行，只交付本次任务结果。` });
+    if (structured) fieldDescription = carrierInstruction(carrier, true);
+  }
+  return { messages: guides, fieldDescription, description: `${description}\n\n【/workspace/archive/ 本地工作目录文件与历史章节归档】：\n${archive.join('\n\n---\n\n')}` };
 }
 
 /** The output sink is data, never an executable story tool. */

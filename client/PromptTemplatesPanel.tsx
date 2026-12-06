@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowUp, Copy, Download, GripVertical, Pencil, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import type { Mode, PromptBlock, PromptFeature, PromptPreset, PromptScope, PromptTask, PromptTemplateSettings, PromptTextFilter, ProviderProtocol, Settings } from '../shared/types';
-import type { PromptPreviewInput, PromptPreviewResult } from '../shared/prompt-runtime';
+import { compactPromptLayout, isImageDeliveryRule, isTurnTemplate, promptBlockStage, promptLayout, retainRuntimeBlocks, ruleVariables, runtimeRules, type PromptPreviewInput, type PromptPreviewResult } from '../shared/prompt-runtime';
 import { normalizeTaskSettings } from '../shared/task-settings';
 import { normalizeImageSettings } from '../shared/image-settings';
 import { formatContinuationAnchor, formatExtractionIndex, formatRecentChapters } from '../shared/prompt-materials';
@@ -21,9 +21,13 @@ type Naming = { kind: 'preset' | 'block' | 'import'; operation: 'create' | 'copy
   imported?: { task: PromptScope; templates: PromptTemplateSettings; presetId: string; generalPresetId?: string; generalName?: string } };
 
 function sampleValue(task: PromptTask, key: string) {
+  if (key === 'sourceText' && task === 'chapterNaming') return JSON.stringify({ text: '信使在雨夜的码头发现了一只怀表。' });
+  if (key === 'sourceText' && task === 'chapterTitles') return JSON.stringify({ chapters: [{ chapterId: 'sample', title: '旧章名', beginning: '雨夜的码头', ending: '他收起了怀表。' }], instruction: '' });
+  if (key === 'sourceText' && task === 'chapterRule') return JSON.stringify({ titles: ['第一章 雨夜', '第二章 码头'], instruction: '' });
+  if (task === 'imagePlacement') return key === 'scenes' ? '[{"id":"sample","sceneDescription":"信使拾起怀表"}]' : '[1] 信使拾起了怀表。';
   if (task === 'authorStyle' && key === 'sourceText') return '从取景、动词和停顿中找出可以换题材使用的写法。\n\n小说正文片段\n雨住了。信使拧干袖口，才把敲门的手抬起来。门里问是谁。他又拧了一回袖口。';
   if (task === 'recall' && key === 'sourceText') return '';
-  if (task === 'extraction' && key === 'context') return '名称对照（仅用于统一称呼，不是新增事实的证据）：[{"kind":"character","name":"林舟","aliases":[]}]\n尚未揭晓的伏笔索引（不可据此推断答案）：[]';
+  if (task === 'extraction' && key === 'context') return '名称对照：[{"kind":"character","name":"林舟","aliases":[]}]\n尚未揭晓的伏笔索引：[]';
   const samples: Record<string, string> = {
     authorStyle: '',
     mode: 'original', title: '雾港来信', projectTitle: '雾港来信', premise: '一位年轻的信使在封港前收到一封寄给失踪船长的信。',
@@ -67,6 +71,13 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   const [collectionImport, setCollectionImport] = useState<PromptTemplateSettings>();
   const [importText, setImportText] = useState('');
   const [expandedBlock, setExpandedBlock] = useState('');
+  const [blockSearch, setBlockSearch] = useState('');
+  const [editingGeneralId, setEditingGeneralId] = useState('');
+  const [pictureSource, setPictureSource] = useState('optimizer');
+  const [illustrationPreview, setIllustrationPreview] = useState('settings');
+  const [pictureSample, setPictureSample] = useState('信使在雨夜的码头拾起怀表。');
+  const [imageSystemSample, setImageSystemSample] = useState<string>();
+  const [stylePhase, setStylePhase] = useState<'fragment' | 'merge'>('fragment');
   const [insertBlock, setInsertBlock] = useState('');
   const [draggedBlock, setDraggedBlock] = useState('');
   const [protocolOverride, setProtocolOverride] = useState<ProviderProtocol | ''>('');
@@ -86,9 +97,17 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   const templates = settings.promptTemplates || defaultPromptTemplates();
   const previewTask = task === 'general' ? generalPreviewTask : task;
   const presets = promptPresetList(templates, task);
-  const preset = activePromptPreset(templates, task);
-  const variables = promptPresetVariables(task, preset);
+  const selectedPreset = activePromptPreset(templates, task);
+  const storedPreset = task === 'general' && editingGeneralId ? presets.find(value => value.id === editingGeneralId) ?? selectedPreset : selectedPreset;
+  const preset = { ...storedPreset, blocks: promptLayout(storedPreset, task) };
   const targetBlock = preset.blocks.find(block => block.id === insertBlock) || preset.blocks[0];
+  const variables = isTurnTemplate(targetBlock?.runtimeKey) ? [] : promptPresetVariables(task, preset).filter(variable =>
+    !isImageDeliveryRule(targetBlock?.runtimeKey) || Object.hasOwn(preset.variables ?? {}, variable.key));
+  if (targetBlock?.runtimeKey) for (const key of ruleVariables(targetBlock.runtimeKey)) {
+    if (!variables.some(variable => variable.key === key)) variables.push({ key, label: '此块的条件或素材' });
+  }
+  const taskBlockCount = activePromptPreset(templates, previewTask).blocks.filter(block => block.enabled && !block.runtimeKey && !block.slot).length;
+  const framework = templates.general?.presets.find(value => value.id === storedPreset.generalPresetId) ?? activePromptPreset(templates, 'general');
   let validationError = '';
   try { validatePromptTemplates(templates); } catch (error) { validationError = (error as Error).message; }
   const providerId = {
@@ -96,16 +115,25 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
     image: settings.imageSettings?.promptProviderId || settings.planningProviderId || settings.writingProviderId,
     recall: settings.recallProviderId || settings.writingProviderId,
     authorStyle: settings.extractionProviderId || settings.writingProviderId,
+    chapterNaming: settings.writingProviderId, imagePlacement: settings.extractionProviderId,
+    chapterTitles: settings.extractionProviderId || settings.writingProviderId || settings.planningProviderId,
+    chapterRule: settings.extractionProviderId || settings.writingProviderId || settings.planningProviderId,
   }[previewTask];
   const protocol = protocolOverride || settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat';
   const images = normalizeImageSettings(settings.imageSettings);
   const previewTemplates = task === 'general' ? { ...templates, presets: { ...templates.presets, [previewTask]: templates.presets[previewTask].map(value => value.id === templates.selected[previewTask] ? { ...value, useGeneral: true, generalPresetId: preset.id } : value) } } : templates;
   const taskSettings = normalizeTaskSettings(settings.taskSettings);
-  const previewVariables = previewTask === 'recall' ? { ...samples.recall, maxChapters: samples.recall.maxChapters || String(taskSettings.recall.maxChapters) } : samples[previewTask];
+  const previewVariables = previewTask === 'recall' ? { ...samples.recall, maxChapters: samples.recall.maxChapters || String(taskSettings.recall.maxChapters) }
+    : previewTask === 'image' ? { ...samples.image, imageSystemPrompt: imageSystemSample ?? images.promptSystemPrompt?.trim() ?? '' }
+    : samples[previewTask];
   const previewRpg = (previewTask === 'writing' || previewTask === 'recall') && previewVariables.mode === 'rpg';
-  const previewInput: PromptPreviewInput = { task: previewTask, templates: previewTemplates, variables: previewVariables, protocol, imageSettings: images, runtime: {
-    extractionOutputMode: taskSettings.extraction.outputMode,
-    illustrations: { portrait: Boolean(images.providerId && images.model && images.autoPortrait), cg: Boolean(images.providerId && images.model && images.autoCG) },
+  const previewInput: PromptPreviewInput = { task: previewTask, templates: previewTemplates, variables: previewVariables, protocol, imageSettings: images,
+    ...(previewTask === 'image' ? { imageExample: { prompt: pictureSample, fromWriting: pictureSource === 'writing' } } : {}), runtime: {
+    extractionOutputMode: taskSettings.extraction.outputMode, ...(previewTask === 'authorStyle' ? { authorStylePhase: stylePhase } : {}),
+    ...(previewTask === 'writing' ? { writingTargetType: previewVariables.mode === 'rewrite' ? 'selection' : 'continuation' } : {}),
+    illustrations: illustrationPreview === 'settings'
+      ? { portrait: Boolean(images.providerId && images.model && images.autoPortrait), cg: Boolean(images.providerId && images.model && images.autoCG) }
+      : { portrait: ['portrait', 'both'].includes(illustrationPreview), cg: ['cg', 'both'].includes(illustrationPreview) },
     ...(previewRpg ? { rpg: rpgSample, chapterAnswer } : {}),
   } };
   let compileError = '';
@@ -129,16 +157,20 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
   }, [previewKey, compileError]);
 
   function change(next: PromptTemplateSettings) { if (disabledRef.current) return; setActionError(''); setFeedback(''); onChange({ ...currentSettings.current, promptTemplates: next }); }
-  function replaceScope(nextPresets: PromptPreset[], selected = preset.id) {
+  function replaceScope(nextPresets: PromptPreset[], selected = selectedPreset.id) {
     change(task === 'general' ? { ...templates, general: { ...templates.general, presets: nextPresets, selected } } : { ...templates, presets: { ...templates.presets, [task]: nextPresets }, selected: { ...templates.selected, [task]: selected } });
   }
-  function updatePreset(patch: Partial<PromptPreset>) { replaceScope(presets.map(value => value.id === preset.id ? { ...value, ...patch } : value)); }
+  function updatePreset(patch: Partial<PromptPreset>) {
+    if (patch.blocks && (task === 'general' || preset.useGeneral === false)) patch = { ...patch, blocks: compactPromptLayout(patch.blocks) };
+    else if (patch.blocks && !Object.hasOwn(patch, 'useGeneral') && storedPreset.blocks.some(block => block.runtimeKey)) patch = { ...patch, blocks: retainRuntimeBlocks(patch.blocks, storedPreset.blocks) };
+    replaceScope(presets.map(value => value.id === preset.id ? { ...value, ...patch } : value));
+  }
   function updateBlock(id: string, patch: Partial<PromptBlock>) {
     const target = { ...preset.blocks.find(block => block.id === id)!, ...patch };
     const group = target.feature?.startsWith('cot-') ? 'cot-' : target.feature?.startsWith('defense-') ? 'defense-' : undefined;
     updatePreset({ blocks: preset.blocks.map(block => block.id === id ? target : target.enabled && group && block.feature?.startsWith(group) ? { ...block, enabled: false } : block) });
   }
-  function selectTask(value: PromptScope) { setTask(value); setActionError(''); setFeedback(''); setInsertBlock(''); setExpandedBlock(''); }
+  function selectTask(value: PromptScope) { setTask(value); setBlockSearch(''); setEditingGeneralId(''); setActionError(''); setFeedback(''); setInsertBlock(''); setExpandedBlock(''); }
   function addPreset(copy = false) {
     setNaming({ kind: 'preset', operation: copy ? 'copy' : 'create', name: copy ? `${preset.name}（副本）`.slice(0, 100) : `新预设 ${presets.length + 1}` });
   }
@@ -157,8 +189,8 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
     } else if (naming.kind === 'preset') {
       if (naming.operation === 'rename') updatePreset({ name });
       else {
-        const next = clonePreset(naming.operation === 'copy' ? preset : activePromptPreset(defaultPromptTemplates(), task), name);
-        replaceScope([...presets, next], next.id); setExpandedBlock(next.blocks[0]?.id || ''); setInsertBlock('');
+        const next = clonePreset(naming.operation === 'copy' ? storedPreset : activePromptPreset(defaultPromptTemplates(), task), name);
+        replaceScope([...presets, next], next.id); setEditingGeneralId(''); setExpandedBlock(next.blocks[0]?.id || ''); setInsertBlock('');
       }
     } else if (naming.kind === 'block') {
       if (naming.operation === 'rename') updateBlock(naming.blockId!, { name });
@@ -171,10 +203,18 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
     }
     setNaming(null);
   }
+  const stagePositions = new Map<string, number[]>();
+  preset.blocks.forEach((block, index) => {
+    const stage = promptBlockStage(block.runtimeKey);
+    if (stage === '逐张参考图说明') return;
+    const positions = stagePositions.get(stage) ?? [];
+    positions.push(index); stagePositions.set(stage, positions);
+  });
+  const positionsFor = (block: PromptBlock) => stagePositions.get(promptBlockStage(block.runtimeKey)) ?? [];
   function moveBlock(id: string, target: number) {
     const index = preset.blocks.findIndex(block => block.id === id);
-    if (index < 0 || target < 0 || target >= preset.blocks.length || index === target) return;
-    const blocks = [...preset.blocks]; const [block] = blocks.splice(index, 1); blocks.splice(target, 0, block); updatePreset({ blocks }); setExpandedBlock(id);
+    if (index < 0 || !positionsFor(preset.blocks[index]).includes(target) || index === target) return;
+    const blocks = [...preset.blocks]; const [block] = blocks.splice(index, 1); blocks.splice(target, 0, { ...block, taskPosition: undefined }); updatePreset({ blocks }); setExpandedBlock(id);
   }
   function insertVariable(key: string) {
     if (!targetBlock || targetBlock.slot) return;
@@ -194,6 +234,10 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
     const existing = new Set(variables.map(variable => variable.key)); let key = 'custom_variable'; let index = 2;
     while (existing.has(key)) key = `custom_variable_${index++}`;
     updatePreset({ variables: { ...preset.variables, [key]: '' } });
+  }
+  function setSample(key: string, value: string) {
+    if (previewTask === 'image' && key === 'imageSystemPrompt') setImageSystemSample(value);
+    else setSamples(current => ({ ...current, [previewTask]: { ...current[previewTask], [key]: value } }));
   }
   function setBlockMode(block: PromptBlock, mode: Mode, checked: boolean) {
     const selected = checked ? [...(block.modes || []), mode] : (block.modes || []).filter(value => value !== mode);
@@ -226,6 +270,7 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
 
   const scopeDefaults = promptPresetList(defaultPromptTemplates(), task);
   const resetDefaultId = resetTarget?.presetId === preset.id && scopeDefaults.some(value => value.id === resetTarget.defaultId) ? resetTarget.defaultId : scopeDefaults.find(value => value.id === preset.id)?.id ?? (task === 'general' ? scopeDefaults.find(value => value.textFilter === preset.textFilter)?.id : undefined) ?? scopeDefaults[0].id;
+  const matchesSearch = (block: PromptBlock) => !blockSearch.trim() || block.id === insertBlock || (block.name + block.content + (block.runtimeKey ? runtimeRules[block.runtimeKey].condition : '')).includes(blockSearch.trim());
   const body = <div className="prompt-templates-body form-stack">
     <p className="hint">原文召回默认跟随当前通用预设。正文、提取、压缩和生图的 v5 预设搭配“通用综合 v3 · 清晰分区”。可为每个任务另选通用预设，修改后点击“保存设置”生效。</p>
       <div className="prompt-task-tabs" role="tablist" aria-label="提示词任务">{promptScopes.filter(value => !projectScope || value !== 'authorStyle').map(value => <button type="button" key={value} role="tab" aria-selected={task === value} className={task === value ? 'active' : ''} disabled={disabled} onClick={() => selectTask(value)}>{promptScopeLabels[value]}</button>)}</div>
@@ -236,7 +281,8 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
         <input type="file" hidden ref={fileInput} accept=".json,application/json" aria-label="导入提示词预设文件" disabled={disabled} onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
       </div>
       <section className="prompt-preset-editor form-stack" aria-label={`${promptScopeLabels[task]}提示词预设`}>
-        <div className="prompt-preset-heading"><label>当前预设<select aria-label="当前提示词预设" disabled={disabled} value={preset.id} onChange={event => { replaceScope(presets, event.target.value); setInsertBlock(''); setExpandedBlock(''); }}>{presets.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label><div className="row wrap"><button type="button" className="button secondary small" disabled={disabled} onClick={() => addPreset()}><Plus size={14} />新建预设</button><button type="button" className="button secondary small" disabled={disabled} onClick={() => addPreset(true)}><Copy size={14} />复制预设</button><button type="button" className="button secondary small" disabled={disabled} onClick={() => setNaming({ kind: 'preset', operation: 'rename', name: preset.name })}><Pencil size={14} />重命名预设</button><button type="button" className="icon-button danger-text" aria-label="删除当前提示词预设" title="删除当前预设（保留至少一个；被任务引用的通用预设须先解除引用）" disabled={disabled || presets.length <= 1 || task === 'general' && promptTasks.some(value => templates.presets[value].some(entry => entry.generalPresetId === preset.id))} onClick={() => { const remaining = presets.filter(value => value.id !== preset.id); replaceScope(remaining, remaining[0].id); }}><Trash2 size={15} /></button></div></div>
+        <div className="prompt-preset-heading"><label>当前预设<select aria-label="当前提示词预设" disabled={disabled} value={preset.id} onChange={event => { replaceScope(presets, event.target.value); setEditingGeneralId(''); setInsertBlock(''); setExpandedBlock(''); }}>{presets.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label><div className="row wrap"><button type="button" className="button secondary small" disabled={disabled} onClick={() => addPreset()}><Plus size={14} />新建预设</button><button type="button" className="button secondary small" disabled={disabled} onClick={() => addPreset(true)}><Copy size={14} />复制预设</button><button type="button" className="button secondary small" disabled={disabled} onClick={() => setNaming({ kind: 'preset', operation: 'rename', name: preset.name })}><Pencil size={14} />重命名预设</button><button type="button" className="icon-button danger-text" aria-label="删除当前提示词预设" title="删除当前预设（保留至少一个；被任务引用的通用预设须先解除引用）" disabled={disabled || presets.length <= 1 || task === 'general' && promptTasks.some(value => templates.presets[value].some(entry => entry.generalPresetId === preset.id))} onClick={() => { const remaining = presets.filter(value => value.id !== preset.id); replaceScope(remaining, remaining[0].id); }}><Trash2 size={15} /></button></div></div>
+        {task === 'general' && storedPreset.id !== selectedPreset.id && <p className="hint">正在编辑任务绑定的“{storedPreset.name}”。当前通用预设为“{selectedPreset.name}”。</p>}
         <label>预设名称<input aria-label="提示词预设名称" maxLength={100} value={preset.name} disabled={disabled} onChange={event => updatePreset({ name: event.target.value })} /></label>
         {task === 'general' && <label>辅助标签处理<select aria-label="辅助标签处理" disabled={disabled} value={preset.textFilter ?? 'off'} onChange={event => updatePreset({ textFilter: event.target.value === 'off' ? undefined : event.target.value as PromptTextFilter })}><option value="dramatron">清理 Dramatron 思考、包装与尾段标签</option><option value="v08">清理 v0.8 思考与 draft 启动占位</option><option value="reborn">清理 Reborn 旧包装与起始状态行</option><option value="tavern">原版适配：分离思考、终端、摘要与选项</option><option value="off">保留全部输出文本</option></select><span className="hint">{preset.textFilter ? '辅助思考转入作者侧“预设思考”，完整返回保留在响应诊断中；JSON 字符串内的原文保留。' : '不处理正文中的辅助标签。原生思考与工具调用仍按接口字段单独保存。'}</span></label>}
         {task === 'general' && <div><label className="checkbox"><input type="checkbox" aria-label="工具防截断" disabled={disabled} checked={preset.toolTransport ?? false} onChange={event => updatePreset({ toolTransport: event.target.checked })} />工具防截断</label><p className="hint">通过工具参数提交完整结果；正文保留检索、插画及 RPG，资料的原生工具／Schema 模式沿用自身约定。不能突破模型长度上限，不自动重试。</p></div>}
@@ -246,20 +292,33 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
         {task === 'writing' && <label>正文输出通道<select aria-label="正文输出通道" disabled={disabled} value={preset.writingOutputMode ?? 'follow'} onChange={event => updatePreset({ writingOutputMode: event.target.value === 'follow' ? undefined : event.target.value as 'text' | 'tool' })}><option value="follow">跟随通用预设（未启用时为普通文本）</option><option value="text">普通文本</option><option value="tool">工具通道 · 正文与工具调用分层提交</option></select><span className="hint">显式选择优先于通用预设。查询、插画与 RPG 询问通过内层工具执行，真实结果从外层返回。此模式跳过防空回尾段；空回或无效工具参数会保留响应并报错，不重发请求。</span></label>}
         <label>{task === 'general' ? '恢复默认框架' : '恢复默认版本'}<select aria-label={task === 'general' ? '恢复默认框架' : '恢复默认版本'} disabled={disabled} value={resetDefaultId} onChange={event => setResetTarget({ presetId: preset.id, defaultId: event.target.value })}>{scopeDefaults.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select><span className="hint">点击下方“恢复默认提示词”后替换当前内容，名称保留，保存后生效。</span></label>
         <div className="row wrap between"><span className="hint">{preset.blocks.length} 个块 · {preset.blocks.filter(block => block.enabled).length} 个启用。拖动手柄或使用上下箭头调整顺序。</span><button type="button" className="text-button" disabled={disabled} onClick={() => { const defaults = scopeDefaults.find(value => value.id === resetDefaultId)!; const reset = clonePreset(defaults, preset.name); updatePreset({ blocks: reset.blocks, variables: reset.variables, useGeneral: reset.useGeneral, generalPresetId: reset.generalPresetId, writingOutputMode: reset.writingOutputMode, toolTransport: reset.toolTransport, textFilter: reset.textFilter, responseCarrier: reset.responseCarrier, messageTransform: reset.messageTransform }); setFeedback('当前预设已恢复默认内容；保存后生效。'); }}><RotateCcw size={13} />恢复默认提示词</button></div>
-        <div className="prompt-block-list">{preset.blocks.map((block, index) => <details key={`${preset.id}-${block.id}`} className={`prompt-block ${block.enabled ? '' : 'is-disabled'}`} data-testid="prompt-block" data-block-id={block.id} open={index === 0 || expandedBlock === block.id} onDragOver={event => { if (draggedBlock) event.preventDefault(); }} onDrop={event => { event.preventDefault(); if (draggedBlock && !disabled) moveBlock(draggedBlock, index); setDraggedBlock(''); }}>
-          <summary><span className="prompt-block-handle" draggable={!disabled} title="拖动调整顺序" onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', block.id); setDraggedBlock(block.id); }} onDragEnd={() => setDraggedBlock('')}><GripVertical size={15} /></span><span className="prompt-block-number">{String(index + 1).padStart(2, '0')}</span><strong>{block.name || '未命名块'}</strong><span className="prompt-block-badge">{block.slot ? '任务插槽' : roleLabels[block.role]}</span>{!block.enabled && <span className="hint">已停用</span>}{task === 'writing' && !!block.modes?.length && <small>{block.modes.map(mode => modeLabels[mode]).join('、')}</small>}</summary>
-          <div className="prompt-block-body form-stack">
-            <div className="row wrap between"><label className="checkbox"><input type="checkbox" aria-label={`启用提示词块 ${index + 1}`} checked={block.enabled} disabled={disabled || !!block.slot} onChange={event => updateBlock(block.id, { enabled: event.target.checked })} />启用此块</label><div className="row"><button type="button" className="icon-button" aria-label={`上移提示词块 ${index + 1}`} title="上移" disabled={disabled || index === 0} onClick={() => moveBlock(block.id, index - 1)}><ArrowUp size={15} /></button><button type="button" className="icon-button" aria-label={`下移提示词块 ${index + 1}`} title="下移" disabled={disabled || index === preset.blocks.length - 1} onClick={() => moveBlock(block.id, index + 1)}><ArrowDown size={15} /></button><button type="button" className="icon-button" aria-label={`复制提示词块 ${index + 1}`} title="复制此块" disabled={disabled || !!block.slot} onClick={() => setNaming({ kind: 'block', operation: 'copy', blockId: block.id, name: `${block.name}（副本）`.slice(0, 100) })}><Copy size={15} /></button><button type="button" className="icon-button" aria-label={`重命名提示词块 ${index + 1}`} title="重命名此块" disabled={disabled} onClick={() => setNaming({ kind: 'block', operation: 'rename', blockId: block.id, name: block.name })}><Pencil size={15} /></button><button type="button" className="icon-button danger-text" aria-label={`删除提示词块 ${index + 1}`} title="删除此块" disabled={disabled || !!block.slot || preset.blocks.length <= 1} onClick={() => updatePreset({ blocks: preset.blocks.filter(value => value.id !== block.id) })}><Trash2 size={15} /></button></div></div>
-            <div className="form-grid"><label>块名称<input aria-label={`提示词块 ${index + 1} 名称`} maxLength={100} value={block.name} disabled={disabled} onChange={event => updateBlock(block.id, { name: event.target.value })} /></label><label>消息角色{block.slot ? <input aria-label={`提示词块 ${index + 1} 角色`} value="保留任务各块角色" readOnly disabled /> : <select aria-label={`提示词块 ${index + 1} 角色`} value={block.role} disabled={disabled} onChange={event => updateBlock(block.id, { role: event.target.value as PromptBlock['role'] })}>{Object.entries(roleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}</label></div>
+        {task !== 'general' && preset.useGeneral !== false && <button type="button" className="text-button align-start" onClick={() => { setGeneralPreviewTask(task); selectTask('general'); setEditingGeneralId(framework.id); }}>编辑搭配的通用预设 · {framework.name}</button>}
+        {(task === 'general' || preset.useGeneral === false) && <label>查找提示词块<input type="search" value={blockSearch} onChange={event => { setBlockSearch(event.target.value); setInsertBlock(''); }} placeholder="输入块名称或内容，例如「资料边界」「插画」" /></label>}
+        <div className="prompt-block-list">{preset.blocks.map((block, index) => matchesSearch(block) && <details key={`${preset.id}-${block.id}`} className={`prompt-block ${block.enabled ? '' : 'is-disabled'}`} data-testid="prompt-block" data-block-id={block.id} data-runtime-key={block.runtimeKey} open={index === 0 || expandedBlock === block.id} onDragOver={event => { if (draggedBlock) event.preventDefault(); }} onDrop={event => { event.preventDefault(); if (draggedBlock && !disabled) moveBlock(draggedBlock, index); setDraggedBlock(''); }}>
+          <summary><span className="prompt-block-handle" draggable={!disabled && positionsFor(block).length > 1} title="拖动调整顺序" onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', block.id); setDraggedBlock(block.id); }} onDragEnd={() => setDraggedBlock('')}><GripVertical size={15} /></span><span className="prompt-block-number">{String(index + 1).padStart(2, '0')}</span><strong>{block.name || '未命名块'}</strong><span className="prompt-block-badge">{block.slot ? '任务插槽' : block.taskPosition !== undefined ? block.taskPosition === 80 ? '任务块末尾' : `任务内 · 第 ${block.taskPosition + 1} 位` : block.runtimeKey ? promptBlockStage(block.runtimeKey) : roleLabels[block.role]}</span>{!block.enabled && <span className="hint">已停用</span>}{task === 'writing' && !!block.modes?.length && <small>{block.modes.map(mode => modeLabels[mode]).join('、')}</small>}</summary>
+          <div className="prompt-block-body form-stack" onFocusCapture={() => setInsertBlock(block.id)}>
+            <div className="row wrap between"><label className="checkbox"><input type="checkbox" aria-label={`启用提示词块 ${index + 1}`} checked={block.enabled} disabled={disabled || !!block.slot} onChange={event => updateBlock(block.id, { enabled: event.target.checked })} />启用此块</label><div className="row"><button type="button" className="icon-button" aria-label={`上移提示词块 ${index + 1}`} title="上移" disabled={disabled || !positionsFor(block).some(i => i < index)} onClick={() => moveBlock(block.id, positionsFor(block).filter(i => i < index).at(-1)!)}><ArrowUp size={15} /></button><button type="button" className="icon-button" aria-label={`下移提示词块 ${index + 1}`} title="下移" disabled={disabled || !positionsFor(block).some(i => i > index)} onClick={() => moveBlock(block.id, positionsFor(block).find(i => i > index)!)}><ArrowDown size={15} /></button><button type="button" className="icon-button" aria-label={`复制提示词块 ${index + 1}`} title="复制此块" disabled={disabled || !!block.slot || !!block.runtimeKey} onClick={() => setNaming({ kind: 'block', operation: 'copy', blockId: block.id, name: `${block.name}（副本）`.slice(0, 100) })}><Copy size={15} /></button><button type="button" className="icon-button" aria-label={`重命名提示词块 ${index + 1}`} title="重命名此块" disabled={disabled} onClick={() => setNaming({ kind: 'block', operation: 'rename', blockId: block.id, name: block.name })}><Pencil size={15} /></button><button type="button" className="icon-button danger-text" aria-label={`删除提示词块 ${index + 1}`} title="删除此块" disabled={disabled || !!block.slot || !!block.runtimeKey || preset.blocks.length <= 1} onClick={() => updatePreset({ blocks: preset.blocks.filter(value => value.id !== block.id) })}><Trash2 size={15} /></button></div></div>
+            <div className="form-grid"><label>块名称<input aria-label={`提示词块 ${index + 1} 名称`} maxLength={100} value={block.name} disabled={disabled} onChange={event => updateBlock(block.id, { name: event.target.value })} /></label><label>消息角色{block.slot ? <input aria-label={`提示词块 ${index + 1} 角色`} value="保留任务各块角色" readOnly disabled /> : <select aria-label={`提示词块 ${index + 1} 角色`} value={block.role} disabled={disabled || isTurnTemplate(block.runtimeKey) || isImageDeliveryRule(block.runtimeKey)} onChange={event => updateBlock(block.id, { role: event.target.value as PromptBlock['role'] })}>{Object.entries(roleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}</label></div>
             {task === 'writing' && <fieldset className="prompt-block-modes"><legend>适用写作模式</legend><label className="checkbox"><input type="checkbox" aria-label={`提示词块 ${index + 1} 所有写作模式`} checked={!block.modes?.length} disabled={disabled} onChange={event => updateBlock(block.id, { modes: event.target.checked ? undefined : ['original'] })} />所有写作模式</label>{modes.map(mode => <label className="checkbox" key={mode}><input type="checkbox" aria-label={`提示词块 ${index + 1} 适用于 ${modeLabels[mode]}`} checked={!block.modes?.length || block.modes.includes(mode)} disabled={disabled || !block.modes?.length} onChange={event => setBlockMode(block, mode, event.target.checked)} />{modeLabels[mode]}</label>)}</fieldset>}
-            {!block.slot && <label>块用途<select aria-label={`提示词块 ${index + 1} 用途`} disabled={disabled} value={block.feature ?? 'normal'} onChange={event => updateBlock(block.id, { feature: event.target.value === 'normal' ? undefined : event.target.value as PromptFeature })}><option value="normal">普通提示词块</option>{Object.entries(featureLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
-            {task === 'general' && !block.slot && <label>适用任务<select aria-label={`提示词块 ${index + 1} 适用任务`} disabled={disabled} value={block.tasks?.length === 1 ? block.tasks[0] : 'all'} onChange={event => updateBlock(block.id, { tasks: event.target.value === 'all' ? undefined : [event.target.value as PromptTask] })}><option value="all">全部任务</option>{promptTasks.filter(value => !projectScope || value !== 'authorStyle').map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}
+            {!block.slot && !block.runtimeKey && <label>块用途<select aria-label={`提示词块 ${index + 1} 用途`} disabled={disabled} value={block.feature ?? 'normal'} onChange={event => updateBlock(block.id, { feature: event.target.value === 'normal' ? undefined : event.target.value as PromptFeature })}><option value="normal">普通提示词块</option>{Object.entries(featureLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+            {task === 'general' && !block.slot && !block.runtimeKey && <label>适用任务<select aria-label={`提示词块 ${index + 1} 适用任务`} disabled={disabled} value={block.tasks?.length === 1 ? block.tasks[0] : 'all'} onChange={event => updateBlock(block.id, { tasks: event.target.value === 'all' ? undefined : [event.target.value as PromptTask] })}><option value="all">全部任务</option>{promptTasks.filter(value => !projectScope || value !== 'authorStyle').map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}
+            {!block.slot && (task === 'general' || block.runtimeKey) && positionsFor(block).length > 1 && <label>排列位置<select aria-label={`排列位置 · ${block.name}`} disabled={disabled} value={block.taskPosition === undefined ? index : 'task-' + block.taskPosition} onChange={event => {
+              const target = event.target.value;
+              if (target.startsWith('task-')) updateBlock(block.id, { taskPosition: Number(target.slice(5)) });
+              else if (Number(target) === index) updateBlock(block.id, { taskPosition: undefined });
+              else moveBlock(block.id, Number(target));
+            }}>
+              <optgroup label={promptBlockStage(block.runtimeKey)}>{positionsFor(block).map(i => <option key={preset.blocks[i].id} value={i}>{i + 1}. {preset.blocks[i].name}</option>)}</optgroup>
+              {task === 'general' && promptBlockStage(block.runtimeKey) === '文字模型请求' && <optgroup label="插入任务内部（按启用块顺序）">{Array.from({ length: Math.max(taskBlockCount, block.taskPosition !== undefined && block.taskPosition < 80 ? block.taskPosition + 1 : 0) }, (_, i) => <option key={i} value={'task-' + i}>第 {i + 1} 个生效任务块前</option>)}<option value="task-80">任务块末尾</option></optgroup>}
+            </select></label>}
+            {block.runtimeKey && <p className="hint">{runtimeRules[block.runtimeKey].scope === 'all' ? '全部任务' : runtimeRules[block.runtimeKey].scope === 'json' ? 'JSON 任务' : promptTaskLabels[runtimeRules[block.runtimeKey].scope as PromptTask]}{runtimeRules[block.runtimeKey].condition && ' · ' + runtimeRules[block.runtimeKey].condition}。{promptBlockStage(block.runtimeKey) === '逐张参考图说明' ? '可修改或停用。' : isTurnTemplate(block.runtimeKey) ? '在对应回合发送，同一回合的提醒按排列位置发送。' : '可修改、移动或停用。'}</p>}
             {block.feature === 'snow' && <p className="hint">原作者说明：请把附带示例换成自己的普通长文本，至少 7000 token；不要使用成人内容或广泛复用的片段。此块不展开变量，按原文发送并计入上下文长度，不会自动裁剪。</p>}
             {block.feature?.startsWith('cot-') && <p className="hint">三段与单段互斥；三段为原预设默认，单段为格式稳定的替代。默认仅用于正文写作。</p>}
             {block.feature?.startsWith('defense-') && <p className="hint">普通与牢大是互斥替代，原预设默认均关闭。工具通道、工具提交或原生 JSON Schema 模式会跳过这些尾段，最终预览显示实际生效内容。</p>}
-            {block.slot ? <p className="hint">此处插入所选任务的全部消息块，保留各自角色与顺序。可移动插槽调整通用框架的前后位置。</p> : <label>提示词内容<textarea ref={element => { if (element) textareas.current.set(block.id, element); else textareas.current.delete(block.id); }} aria-label={`提示词块 ${index + 1} 内容`} rows={Math.min(14, Math.max(4, block.content.split('\n').length))} className="prompt-content-input" value={block.content} disabled={disabled} onFocus={() => setInsertBlock(block.id)} onChange={event => updateBlock(block.id, { content: event.target.value })} placeholder="输入任务要求，使用下方变量按钮插入本次任务的素材。" spellCheck={false} /></label>}
+            {block.slot ? <div className="form-stack"><p className="hint">任务块按各自的角色和顺序插入此处。</p><button type="button" className="text-button align-start" onClick={() => selectTask(generalPreviewTask)}>编辑任务插槽内容 · {promptTaskLabels[generalPreviewTask]}</button></div> : <label>提示词内容<textarea ref={element => { if (element) textareas.current.set(block.id, element); else textareas.current.delete(block.id); }} aria-label={`提示词块 ${index + 1} 内容`} rows={Math.min(14, Math.max(4, block.content.split('\n').length))} className="prompt-content-input" value={block.content} disabled={disabled} onChange={event => updateBlock(block.id, { content: event.target.value })} placeholder="输入任务要求，使用下方变量按钮插入本次任务的素材。" spellCheck={false} /></label>}
           </div>
         </details>)}</div>
+        {blockSearch && !preset.blocks.some(matchesSearch) && <p className="hint">没有找到匹配的提示词块。</p>}
         <button type="button" className="button secondary small align-start" disabled={disabled} onClick={() => setNaming({ kind: 'block', operation: 'create', name: `提示词块 ${preset.blocks.length + 1}` })}><Plus size={14} />添加提示词块</button>
         <details className="prompt-inner-fold"><summary>可用变量与自定义变量</summary><div className="form-stack">
           <p className="hint">变量只替换一次，素材中出现的 {'{{文字}}'} 会保留原样。先选择插入位置，再点击变量；使用过的变量名称需要在重命名后同步修改。</p>
@@ -272,11 +331,15 @@ export function PromptTemplatesPanel({ settings, onChange, disabled = false, emb
         <details className="prompt-inner-fold" open><summary>最终发送预览 · 使用示例素材</summary><div className="form-stack">
           <p className="hint">按实际发送流程展开全部提示词，包括 JSON 格式要求、写作阶段和所选场景的附加规则，不调用模型。这里使用可编辑的示例素材；实际任务会换成对应作品资料。RPG 展示新章首轮，后续真实问答及工具返回可在每轮请求诊断中查看。</p>
           <div className="form-grid">{task === 'general' && <label>预览搭配的任务<select aria-label="预览搭配的任务" value={generalPreviewTask} onChange={event => setGeneralPreviewTask(event.target.value as PromptTask)}>{promptTasks.filter(value => !projectScope || value !== 'authorStyle').map(value => <option key={value} value={value}>{promptTaskLabels[value]}</option>)}</select></label>}<label>预览接口协议<select aria-label="预览接口协议" value={protocolOverride} onChange={event => setProtocolOverride(event.target.value as ProviderProtocol | '')}><option value="">跟随任务模型（{protocolLabels[settings.providers.find(provider => provider.id === providerId)?.protocol || 'openai-chat']}）</option>{Object.entries(protocolLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
+          {previewTask === 'writing' && <label>预览自动插画<select value={illustrationPreview} onChange={event => setIllustrationPreview(event.target.value)}><option value="settings">跟随当前生图设置</option><option value="portrait">只启用人物立绘</option><option value="cg">只启用场景 CG</option><option value="both">立绘和 CG 都启用</option><option value="off">关闭自动插画</option></select></label>}
+          {previewTask === 'image' && <div className="form-grid"><label>最终画面描述的来源<select value={pictureSource} onChange={event => setPictureSource(event.target.value)}><option value="optimizer">生图提示词优化模型</option><option value="writing">写作模型直接生成 CG</option></select></label><label>示例画面描述<textarea maxLength={20000} value={pictureSample} onChange={event => setPictureSample(event.target.value)} /></label></div>}
+          {previewTask === 'authorStyle' && <label>文笔分析阶段<select value={stylePhase} onChange={event => setStylePhase(event.target.value as typeof stylePhase)}><option value="fragment">分段提炼</option><option value="merge">合并档案</option></select></label>}
           {previewRpg && <fieldset className="form-stack"><legend>RPG 示例资料</legend><label>角色来源<select aria-label="示例 RPG 角色来源" value={rpgSample.character.kind} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, kind: event.target.value as 'original' | 'existing' } }))}><option value="original">原创角色</option><option value="existing">已有角色</option></select></label><label>角色姓名<input aria-label="示例 RPG 角色姓名" value={rpgSample.character.name} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, name: event.target.value } }))} /></label><label>角色设定<textarea aria-label="示例 RPG 角色设定" value={rpgSample.character.description} onChange={event => setRpgSample(value => ({ ...value, character: { ...value.character, description: event.target.value } }))} /></label><label>入场要求<textarea aria-label="示例 RPG 入场要求" value={rpgSample.entryInstruction} onChange={event => setRpgSample(value => ({ ...value, entryInstruction: event.target.value }))} /></label><label>上一章已确认的行动（无则留空）<textarea aria-label="示例 RPG 章末行动" value={chapterAnswer} onChange={event => setChapterAnswer(event.target.value)} /></label></fieldset>}
-          <details className="prompt-example-values"><summary>编辑示例变量</summary><div className="form-stack">{promptVariables[previewTask].map(variable => <label key={variable.key}>{variable.label} <code>{`{{${variable.key}}}`}</code>{variable.key === 'mode' ? <select aria-label={`示例变量 ${variable.key}`} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))}>{modes.map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select> : <textarea aria-label={`示例变量 ${variable.key}`} rows={2} placeholder={variable.key === 'maxChapters' ? String(taskSettings.recall.maxChapters) : undefined} value={samples[previewTask][variable.key]} onChange={event => setSamples(value => ({ ...value, [previewTask]: { ...value[previewTask], [variable.key]: event.target.value } }))} />}</label>)}</div></details>
+          <details className="prompt-example-values"><summary>编辑示例变量</summary><div className="form-stack">{promptVariables[previewTask].map(variable => <label key={variable.key}>{variable.label} <code>{`{{${variable.key}}}`}</code>{variable.key === 'mode' ? <select aria-label={`示例变量 ${variable.key}`} value={samples[previewTask][variable.key]} onChange={event => setSample(variable.key, event.target.value)}>{modes.map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select> : <textarea aria-label={`示例变量 ${variable.key}`} rows={2} placeholder={variable.key === 'maxChapters' ? String(taskSettings.recall.maxChapters) : undefined} value={previewTask === 'image' && variable.key === 'imageSystemPrompt' ? previewVariables.imageSystemPrompt : samples[previewTask][variable.key]} onChange={event => setSample(variable.key, event.target.value)} />}</label>)}</div></details>
           {previewError ? <Notice error={previewError} /> : !preview ? <p className="hint" role="status">正在编排完整预览…</p> : <>
-            <p className="hint">本次程序规则（已完整列入下方消息）：{preview.runtimeBlocks.map(block => block.name).join('、')}{previewTask === 'writing' && samples.writing.mode === 'rpg' ? '、本章累计字数提醒' : ''}。这些规则对应程序的任务边界，随任务条件变化。</p>
+            <p className="hint">本次程序规则（已完整列入下方消息）：{preview.runtimeBlocks.map(block => block.name).join('、')}{preview.body.includes('[ai-novel:rpg-chapter-budget]') ? '、本章累计字数提醒' : ''}。</p>
             <div className="prompt-preview-messages" aria-label="提示词编译预览">{preview.messages.map((message, index) => <section className="prompt-preview-message" key={index} data-role={message.role}><span>{index + 1}. {roleLabels[message.role]}</span><pre>{message.content}</pre></section>)}</div>
+            {preview.imagePrompt !== undefined && <details className="prompt-example-values" open><summary>发给图片模型的最终提示词 · 示例画面和一张人物参考图</summary><pre className="prompt-request-body" aria-label="最终生图提示词预览">{preview.imagePrompt || '（空）'}</pre></details>}
             <details className="prompt-example-values"><summary>发送的工具定义（{preview.tools.length}）</summary><div className="prompt-preview-messages" aria-label="提示词工具定义">{preview.tools.length ? preview.tools.map(tool => <section className="prompt-preview-message" key={tool.name}><span>{tool.name}</span><pre>{tool.description}</pre><pre>{JSON.stringify(tool.parameters, null, 2)}</pre></section>) : <p className="hint">本任务不发送工具。</p>}</div></details>
             <details className="prompt-example-values"><summary>完整请求结构 · 示例模型与参数</summary><pre className="prompt-request-body" aria-label="完整提示词请求">{JSON.stringify(JSON.parse(preview.body), null, 2)}</pre></details>
           </>}

@@ -16,11 +16,12 @@ import { createStreamTextEmitter } from '../server/model-stream.js';
 import { rebornMessages } from '../shared/reborn-messages.js';
 import type { ModelRequest, ModelToolContinuation, PromptTask, ProviderConfig, ProviderProtocol } from '../shared/types.js';
 
-const variables = { mode: 'continuation', instruction: '观察门外 {{setvar::injected::bad}}', maxWords: 1200, storyMaterials: '已确认角色和设定', recentChapters: '林舟打开了门。', writingTarget: '接着写', continuationAnchor: '林舟打开了门。', context: '名称索引', chapterTitle: '夜门', blockText: '[1] 林舟打开了门。', summaryText: '林舟离开码头，抵达旧宅后推开了门。', imageInput: '{"kind":"cg","material":"林舟站在旧门边","characters":[],"references":[]}', imageSystemPrompt: '水彩插画', maxCharacterReferences: 0 };
+const variables = { sourceText: '本章素材', mode: 'continuation', instruction: '观察门外 {{setvar::injected::bad}}', maxWords: 1200, storyMaterials: '已确认角色和设定', recentChapters: '林舟打开了门。', writingTarget: '接着写', continuationAnchor: '林舟打开了门。', context: '名称索引', chapterTitle: '夜门', blockText: '[1] 林舟打开了门。', summaryText: '林舟离开码头，抵达旧宅后推开了门。', imageInput: '{"kind":"cg","material":"林舟站在旧门边","characters":[],"references":[]}', imageSystemPrompt: '水彩插画', maxCharacterReferences: 0 };
 const protocols: ProviderProtocol[] = ['openai-chat', 'openai-responses', 'gemini', 'claude'];
 function compiled(id = NEUTRAL_PRESET_ID, task: PromptTask = 'writing') {
   const settings = withTavernPresets(); settings.general!.selected = id;
-  if (task !== 'recall') settings.selected[task] = TASK_V3_PRESET_IDS[task];
+  if (task in TASK_V3_PRESET_IDS) settings.selected[task] = TASK_V3_PRESET_IDS[task as keyof typeof TASK_V3_PRESET_IDS];
+  else settings.presets[task][0].useGeneral = true;
   return compileTaskPrompt(settings, task, variables);
 }
 const config = (protocol: ProviderProtocol, baseUrl = 'http://127.0.0.1:1'): ProviderConfig => ({ id: 'local', name: '本地移植验证', protocol, baseUrl, model: 'fixture', maxOutputTokens: 4096, contextTokens: 200000, stream: false, timeoutMs: 2000 });

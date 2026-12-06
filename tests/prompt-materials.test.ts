@@ -28,7 +28,7 @@ describe('readable prompt material structure', () => {
     expect(formatContinuationAnchor(JSON.stringify(anchor))).toBe(formatContinuationAnchor(anchor));
     expect(formatContinuationAnchor(anchor)).toContain('本次要求：作者自己的承接要求');
     expect(formatContinuationAnchor('预览中的上一段结尾')).toBe('预览中的上一段结尾');
-    expect(formatContinuationAnchor(null)).toBe('尚无已保存正文，从作者设定开始。');
+    expect(formatContinuationAnchor(null)).toBe('尚无已保存正文。');
     expect(formatContinuationAnchor('null')).toBe(formatContinuationAnchor(null));
   });
 

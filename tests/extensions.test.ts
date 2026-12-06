@@ -62,7 +62,7 @@ describe('skill imports and progressive disclosure', () => {
     expect(session.catalog).not.toContain('工具 44'); expect(session.catalog).not.toContain('工具 43');
     expect(await tool(session, 'search_extensions').execute({ query: '工具 43' })).toMatchObject({ total: 1, items: [{ id: 'script:s43' }] });
     const preview = ctx.engine.previewPrompt({ task: 'writing', templates: defaultPromptTemplates(), variables: { mode: 'original', context: '测试', maxWords: '1000' }, runtime: {}, protocol: 'openai-chat' });
-    expect(preview.runtimeBlocks.find(block => block.name === '工具与技能目录')?.content).toBe(session.catalog);
+    expect(preview.runtimeBlocks.find(block => block.name === '工具与技能目录')?.content).toContain(session.catalog);
     expect(preview.body).toContain('search_extensions');
     for (const hidden of ['schemaSentinel', 'SKILL_BODY_ONLY_ON_LOAD', 'RESOURCE_ONLY_ON_READ', EXAMPLE_SCRIPT]) expect(preview.body).not.toContain(hidden);
     const extraction = ctx.engine.previewPrompt({ task: 'extraction', templates: defaultPromptTemplates(), variables: { blockText: '测试' }, runtime: {}, protocol: 'openai-chat' });

@@ -11,6 +11,7 @@ import type { ImageGenerator } from '../server/image-provider.js';
 import { defaultImageSettings } from '../shared/image-settings.js';
 import type { ImageSettings, Settings } from '../shared/types.js';
 import { defaultPromptTemplates } from '../shared/prompt-templates.js';
+import { promptLayout } from '../shared/prompt-runtime.js';
 import { withTavernPresets } from './fixtures/prompt-presets.js';
 import { TASK_V3_PRESET_IDS } from '../shared/task-prompts-v3.js';
 
@@ -97,6 +98,10 @@ describe('image prompt model and parameter selection', () => {
     });
     servers.push(server); await listenLocalServer(server);
     const saved = settings(); saved.providers[0].baseUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1`;
+    saved.promptTemplates = defaultPromptTemplates();
+    const general = saved.promptTemplates.general!.presets[0];
+    const guidance = promptLayout(general, 'general').find(block => block.runtimeKey === 'imageScene')!;
+    general.blocks.unshift({ ...guidance, content: '自定场景指导：使用庭院中的自然光。' });
     const actual = await vi.importActual<typeof import('../server/providers.js')>('../server/providers.js');
     textModel.generateStructured.mockImplementation(actual.generateStructured);
     const data = input({ storyContext: '前章全文：林月来到庭院。\n本章后文：程川收起信件。', referenceSelection: 'manual', references: [{ imageId: 'chosen-portrait', entityId: 'moon', label: '作者指定立绘' }] });
@@ -104,6 +109,8 @@ describe('image prompt model and parameter selection', () => {
     const result = await optimizeImagePrompt(saved, data);
     expect(result).toMatchObject({ referenceEntityIds: [], parameters: { size: '1024x1024' } });
     expect(bodies).toHaveLength(1);
+    expect(bodies[0].messages[0]).toEqual({ role: 'system', content: '自定场景指导：使用庭院中的自然光。' });
+    expect(JSON.stringify(bodies[0])).not.toContain(guidance.content);
     const content = bodies[0].messages.filter((message: { role: string }) => message.role === 'user').map((message: { content: string }) => message.content).join('\n');
     for (const value of ['# 本次画面资料', data.material, data.storyContext, '参考图选择方式：manual', '图片标识：chosen-portrait', '人物参考图上限：0', '不增删或替换', '1024x1024', '衣服保持银蓝配色。']) expect(content).toContain(value);
     expect(content).not.toContain('"material":'); expect(content).not.toContain('\\n本章后文');
@@ -174,6 +181,19 @@ describe('persisted prompt and image generation phases', () => {
     let calls = 0; const imageModel = vi.fn<ImageGenerator>(async () => { if (++calls === 1) throw new Error('pixel fixture failed'); return { bytes: png, mimeType: 'image/png' }; }); const optimizer = vi.fn<ImagePromptOptimizer>(defaultOptimizer); const ctx = harness(imageModel, optimizer);
     const original = ctx.service.generate(ctx.branchId, { baseRevisionId: ctx.base(), kind: 'portrait', entityId: 'moon' }); await until(() => ctx.store.images.get(original.image.id)?.status === 'failed'); ctx.saved.imageSettings!.size = '1536x1024';
     const retry = ctx.service.retry(ctx.branchId, original.image.id, ctx.base()); await until(() => ctx.store.images.get(retry.image.id)?.status === 'completed'); expect(optimizer).toHaveBeenCalledTimes(2); expect(imageModel.mock.calls[1][1].size).toBe('1536x1024'); expect(ctx.store.images.get(original.image.id)?.generationParameters?.size).toBe('1024x1024');
+  });
+  it('sends and saves the image prompt assembled from the edited image framework', async () => {
+    const generator = vi.fn<ImageGenerator>(async () => ({ bytes: png, mimeType: 'image/png' }));
+    const ctx = harness(generator);
+    ctx.saved.promptTemplates = defaultPromptTemplates();
+    const general = ctx.saved.promptTemplates.general!.presets[0];
+    const original = promptLayout(general, 'general').find(block => block.runtimeKey === 'pixelPrompt')!;
+    general.blocks.push({ ...original, content: '铅笔速写 · {{picturePrompt}}' });
+    const queued = ctx.service.generate(ctx.branchId, { baseRevisionId: ctx.base(), kind: 'portrait', entityId: 'moon' });
+    await until(() => ctx.store.images.get(queued.image.id)?.status === 'completed');
+    const prompt = generator.mock.calls[0][2];
+    expect(prompt).toMatch(/^铅笔速写 · .+/);
+    expect(ctx.store.images.get(queued.image.id)?.prompt).toBe(prompt);
   });
   it('does not call the image model when prompt optimization fails, and explicit retry retries that phase only', async () => {
     const imageModel = vi.fn<ImageGenerator>(async () => ({ bytes: png, mimeType: 'image/png' })); let calls = 0; const optimizer = vi.fn<ImagePromptOptimizer>(async (...args) => { if (++calls === 1) throw new Error('optimizer fixture failed'); return defaultOptimizer(...args); }); const ctx = harness(imageModel, optimizer);

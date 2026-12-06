@@ -6,7 +6,7 @@ import { legacyPromptTemplates } from '../shared/legacy-prompt-templates.js';
 import { previousPromptTemplates } from '../shared/previous-prompt-templates.js';
 
 const variables = {
-  context: '完整上下文', instruction: '继续灯塔剧情', mode: 'continuation', maxWords: 2000,
+  sourceText: '示例章节素材', context: '完整上下文', instruction: '继续灯塔剧情', mode: 'continuation', maxWords: 2000,
   chapterNumber: 3, endChapter: 6, writingTarget: '请写第 3 章。', chapterTitle: '灯塔', blockText: '[1] 林舟走进灯塔。', imageInput: '{}', imageSystemPrompt: '', maxCharacterReferences: 0, summaryText: '已发生的剧情摘要。',
 };
 const messageBlock = (id: string, role: PromptBlock['role'], content: string): PromptBlock => ({ id, name: id, role, content, enabled: true });

@@ -24,7 +24,7 @@ export interface AuthorDetail extends WritingAuthor { revision: number; books: A
 export function formatWritingAuthor(author: WritingAuthor): string {
   return [
     `作者：${author.name}`,
-    author.profile && `从原书提炼的文笔（仅作行文参考）\n${author.profile}`,
-    author.guidance && `手写设定（优先采用）\n${author.guidance}`,
+    author.profile && `从原书提炼的文笔\n${author.profile}`,
+    author.guidance && `手写设定\n${author.guidance}`,
   ].filter(Boolean).join('\n\n');
 }

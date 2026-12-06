@@ -57,15 +57,15 @@ export interface ProviderConfig extends ModelParameters {
 /** Generation fields and model are accepted only when upgrading older settings. */
 export type ProviderConnection = Omit<ProviderConfig, keyof ModelParameters | 'model'> & Partial<ModelParameters> & { model?: string; hasUrlCredentials?: boolean };
 export interface ProviderModel { id: string; name?: string }
-export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'recall' | 'authorStyle';
+export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'recall' | 'authorStyle' | 'chapterNaming' | 'chapterTitles' | 'chapterRule' | 'imagePlacement';
 export type PromptScope = PromptTask | 'general';
 export type WritingOutputMode = 'text' | 'tool';
 export type PromptFeature = 'snow' | 'literal' | 'tavern' | 'cot-three' | 'cot-single' | 'defense-normal' | 'defense-laoda' | 'defense-v08';
 export type PromptTextFilter = 'dramatron' | 'v08' | 'reborn' | 'tavern';
 /** A result tool coexists with real tools; archive moves the initial text into its description. */
 export interface ResponseCarrier { name: string; field: string; archive?: boolean }
-export interface PromptMessage { role: 'system' | 'user' | 'assistant'; content: string; carrierPart?: 'guide' | 'description' | 'field'; tavernDialogue?: boolean }
-export interface PromptBlock extends PromptMessage { id: string; name: string; enabled: boolean; modes?: Mode[]; tasks?: (PromptTask | 'planning')[]; feature?: PromptFeature; slot?: 'task' }
+export interface PromptMessage { role: 'system' | 'user' | 'assistant'; content: string; carrierPart?: 'guide' | 'description' | 'field'; tavernDialogue?: boolean; archiveInstruction?: 'delivery' | 'jsonDelivery' | 'request' }
+export interface PromptBlock extends PromptMessage { id: string; name: string; enabled: boolean; modes?: Mode[]; tasks?: (PromptTask | 'planning')[]; feature?: PromptFeature; slot?: 'task'; runtimeKey?: import('./prompt-runtime.js').RuntimePromptKey; taskPosition?: number }
 export interface PromptPreset { id: string; name: string; blocks: PromptBlock[]; variables?: Record<string, string>; useGeneral?: boolean; generalPresetId?: string; writingOutputMode?: WritingOutputMode; toolTransport?: boolean; textFilter?: PromptTextFilter; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn' }
 export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<Exclude<PromptTask, 'recall' | 'authorStyle'>, number>>; catalogCleanupVersion?: number }
 /** Frozen catalog snapshots predate the image task. */
@@ -131,6 +131,7 @@ export interface ModelTool { name: string; description: string; parameters: Reco
 export interface ModelToolCall { id: string; name: string; arguments: unknown }
 /** Wire history is preserved verbatim so tool calls and signed model content survive a user decision. */
 export interface ModelToolContinuation {
+  turnPrompts?: TurnPrompts;
   extensionLoads?: Record<string, string>;
   protocol: ProviderProtocol; model: string; body: Record<string, unknown>; text: string;
   inputTokens: number; outputTokens: number; round: number; callCount: number; usageEstimated?: boolean;
@@ -142,7 +143,13 @@ export interface ModelToolContinuation {
 }
 /** A submission tool only returns data; it is never executed or continued. */
 export interface ModelStructuredOutput { mode: 'json_schema' | 'tool'; name: string; description: string; schema: Record<string, unknown> }
+/** Follow-up instructions captured with the original conversation. Empty text disables a reminder. */
+export type TurnPromptKey = 'budget' | 'resume' | 'recovered';
+export interface TurnPrompts { review: string; budget: string; resume: string; recovered: string; order?: TurnPromptKey[] }
 export interface ModelRequest { extensionLoads?: Record<string, string>; system: string; prompt: string; messages?: PromptMessage[]; writingOutputMode?: WritingOutputMode; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn'; presetMessageCount?: number; textFilter?: PromptTextFilter; structuredOutput?: ModelStructuredOutput; signal?: AbortSignal; maxOutputTokens?: number; maxToolRounds?: number; chapterBudget?: { targetWords: number }; onRequest?: (request: ModelRequestSnapshot) => void; onResponse?: (response: CapturedModelResponse) => void; onTextDelta?: (text: string) => void; onActivity?: (event: ModelActivityEvent) => void; tools?: ModelTool[]; continuation?: ModelToolContinuation; onContinuation?: (state: ModelToolContinuation) => void | Promise<void>;
+  turnPrompts?: TurnPrompts;
+  /** Compiled requests own the output instructions, including an author's choice to omit them. */
+  compiledInstructions?: true;
   /** On explicit resume, the returned prose includes this saved prefix. Deltas contain only new prose. */
   resumeDraft?: string;
   recoveredToolResults?: Pick<WritingActivity, 'name' | 'arguments' | 'result' | 'error'>[];

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { CapturedModelResponse, ExtractionResult, GenerateInput, ImageSettings, Job, JobKind, ModelActivityEvent, ModelOutputDetail, ModelOutputRecord, ModelOutputSummary, ModelRequest, OutputIssue, OutputStage, ProviderConfig, Settings, StoryState, WritingActivity, WritingEvent, PromptTask } from '../shared/types.js';
 import { normalizeModelSettings, resolveModelConfig } from '../shared/model-settings.js';
 import { normalizeTaskSettings } from '../shared/task-settings.js';
-import { compileTaskPrompt, normalizePromptTemplates } from '../shared/prompt-templates.js';
+import { compileTaskPrompt, imageDeliveryPrompts, normalizePromptTemplates } from '../shared/prompt-templates.js';
 import { writingResponseTool } from '../shared/writing-output.js';
 import type { PromptRuntime, PromptPreviewInput, PromptPreviewResult } from '../shared/prompt-runtime.js';
 import { emptyState } from '../shared/types.js';
@@ -587,8 +587,8 @@ export class StoryEngine {
   previewPrompt(input: PromptPreviewInput): PromptPreviewResult {
     const { task, templates, variables, runtime, protocol } = input;
     const extensions = task === 'writing' ? this.extensions?.session() : undefined;
-    const illustrations: { tools: ModelTool[]; settingsText?: string } = task === 'writing' ? this.imageTools('', runtime.illustrations ?? { portrait: false, cg: false }, input.imageSettings) : { tools: [] };
-    const compiled = compileTaskPrompt(templates, task, variables, { ...runtime, extensionsCatalog: extensions?.catalog, illustrationSettings: illustrations.settingsText });
+    const illustrations: { tools: ModelTool[]; materials?: Pick<PromptRuntime, 'illustrationSettings' | 'drawingStyle' | 'drawingGuidance'> } = task === 'writing' ? this.imageTools('', runtime.illustrations ?? { portrait: false, cg: false }, input.imageSettings) : { tools: [] };
+    const compiled = compileTaskPrompt(templates, task, variables, { ...runtime, extensionsCatalog: extensions?.catalog, ...illustrations.materials });
     const tools: ModelTool[] = [];
     if (task === 'writing') tools.push(...buildWritingContext({ state: emptyState(), chapterText: () => '' }).tools);
     if (task === 'writing') {
@@ -606,7 +606,9 @@ export class StoryEngine {
       : protocol === 'gemini' ? (native.tools?.[0]?.functionDeclarations ?? []).map((tool: { name: string; description: string; parameters?: Record<string, unknown>; parametersJsonSchema?: Record<string, unknown> }) => ({ name: tool.name, description: tool.description, parameters: tool.parametersJsonSchema ?? tool.parameters }))
       : protocol === 'claude' ? (native.tools ?? []).map((tool: { name: string; description: string; input_schema: Record<string, unknown> }) => ({ name: tool.name, description: tool.description, parameters: tool.input_schema }))
       : (native.tools ?? []).map(({ name, description, parameters }: { name: string; description: string; parameters: Record<string, unknown> }) => ({ name, description, parameters }));
-    return { messages, runtimeBlocks: compiled.runtimeBlocks, tools: previewTools, body };
+    const imageDelivery = task === 'image' ? imageDeliveryPrompts(templates) : undefined;
+    const imagePrompt = imageDelivery?.compose(input.imageExample?.prompt ?? '信使在雨夜的码头拾起怀表。', input.imageExample?.fromWriting ? input.imageSettings?.stylePrompt ?? '' : '', [imageDelivery.portraitLabel('示例信使')]);
+    return { messages, runtimeBlocks: compiled.runtimeBlocks, tools: previewTools, body, ...(imagePrompt !== undefined ? { imagePrompt } : {}) };
   }
   private compressionSegments(source: string, provider: ProviderConfig, job: Job): string[] {
     const config = normalizePromptTemplates(this.getSettings(job.projectId).promptTemplates);
@@ -717,7 +719,7 @@ export class StoryEngine {
     const scenes = ids.map(id => ({ id, sceneDescription: this.store.images.get(id)!.sceneDescription! }));
     const provider = this.provider('extraction', job.projectId);
     job.message = '正在根据场景描述匹配插画位置'; this.save(job);
-    const request = this.budget(job, provider, { ...scenePlacementRequest(chapter.text, scenes), signal });
+    const request = this.budget(job, provider, { ...scenePlacementRequest(chapter.text, scenes, this.getSettings(job.projectId).promptTemplates), signal });
     const { result, output } = await this.requestCaptured(jobId, 'image-placement', request, req => this.models.generateStructured(provider, req, value => parseScenePlacements(value, ids, paragraphs.length)), result => JSON.stringify(result.value), chapterId);
     job = this.live(jobId);
     for (const placement of result.value.placements) {
@@ -748,11 +750,11 @@ export class StoryEngine {
   private async nameChapter(jobId: string, chapterId: string, signal: AbortSignal) {
     const job = this.live(jobId); const chapter = this.store.chapter(job.branchId, chapterId); const provider = this.provider('writing', job.projectId);
     job.message = '正文已保存，正在根据本章内容生成章节名'; this.save(job);
-    const request = this.budget(job, provider, { ...chapterNamingRequest(chapter.text), signal });
+    const request = this.budget(job, provider, { ...chapterNamingRequest(chapter.text, this.getSettings(job.projectId).promptTemplates), signal });
     const { result, output } = await this.requestCaptured(jobId, 'chapter-title', request, req => this.models.generateStructured(provider, req, parseGeneratedChapterTitle), result => JSON.stringify(result.value), chapterId);
     this.applyGeneratedTitle(this.live(jobId), output, result.value.title, false);
   }
-  private imageTools(jobId: string, preview?: PromptRuntime['illustrations'], previewSettings?: ImageSettings): { tools: ModelTool[]; settingsText?: string } {
+  private imageTools(jobId: string, preview?: PromptRuntime['illustrations'], previewSettings?: ImageSettings): { tools: ModelTool[]; materials?: Pick<PromptRuntime, 'illustrationSettings' | 'drawingStyle' | 'drawingGuidance'> } {
     const settings = preview ? previewSettings ?? this.getSettings().imageSettings : this.getSettings(this.get(jobId).projectId).imageSettings;
     const config = { ...normalizeImageSettings(settings), ...(preview ? { autoPortrait: preview.portrait, autoCG: preview.cg } : {}) };
     if (!preview && (!this.images || !('providerId' in config) || !config.providerId || !config.model)) return { tools: [] };
@@ -810,8 +812,6 @@ export class StoryEngine {
       return image?.kind === 'portrait' && image.status === 'completed' && entity && this.store.images.content(image.id) ? [{ name: entity.name, imageId: image.id, active: this.store.images.active(image, state), appearance: image.material ?? image.prompt }] : [];
     }) : [];
     const settingsText = [
-      `画风：${config.stylePrompt.trim() || '未额外指定'}`,
-      ...(config.promptSystemPrompt?.trim() ? [`作者绘图要求：\n${config.promptSystemPrompt.trim()}`] : []),
       `人物参考图：${config.useCharacterReferences === false ? '关闭' : caps.referenceMode === 'none' ? '当前模型不支持' : '启用'}`,
       ...(portraits.length ? [`人物立绘版本（active 为当前启用状态；appearance 是绘制时的形象资料，可选择已有版本或请求更新）：\n${JSON.stringify(portraits)}`] : []),
       `画布参数形式：${{ size: '尺寸', 'aspect-ratio': '画幅比例', 'width-height': '宽度和高度' }[caps.dimensionMode]}`,
@@ -826,7 +826,7 @@ export class StoryEngine {
         ...(caps.maxAspectRatio ? [`最大长宽比：${caps.maxAspectRatio}`] : []),
       ] : []),
     ].join('\n');
-    return { tools, settingsText };
+    return { tools, materials: { illustrationSettings: settingsText, drawingStyle: config.stylePrompt.trim() || '未额外指定', drawingGuidance: config.promptSystemPrompt?.trim() } };
   }
 
   private illustrateChapter(job: Job, chapterId: string) {
@@ -1066,8 +1066,8 @@ export class StoryEngine {
           ...this.promptVariables(job, state), ...context.variables, context: context.text, mode: input.mode,
           ...(job.payload.writingAuthor ? { authorStyle: formatWritingAuthor(job.payload.writingAuthor as WritingAuthor) } : {}),
           maxWords: String(Math.min(20000, Math.max(100, Number(input.maxWords) || 2000))), sourceText: selected ?? '',
-          writingTarget: selected ? `需要改写的${input.selection ? '片段（只输出替换片段）' : '章节'}：\n${selected}` : state.chapters.length ? '从 continuationAnchor 指定的最新正文结尾接着写下一章，直接推进结尾之后的事件，不按标题编号寻找或重写旧章节。' : '从作者设定开始写新的正文。',
-        }, { ...references, extensionsCatalog: extensions?.catalog, rpg: state.rpg, illustrations: { portrait: illustrations.tools.some(tool => tool.name === 'generate_character_portrait'), cg: illustrations.tools.some(tool => tool.name === 'generate_scene_cg') }, illustrationSettings: illustrations.settingsText, chapterAnswer: job.payload.rpgChapterAnswer ? JSON.stringify(job.payload.rpgChapterAnswer) : undefined });
+          writingTarget: selected ? `${input.selection ? '选定片段' : '目标章节'}：\n${selected}` : state.chapters.length ? '续写下一章' : '新故事首章',
+        }, { ...references, writingTargetType: selected ? input.selection ? 'selection' : 'chapter' : state.chapters.length ? 'continuation' : 'opening', extensionsCatalog: extensions?.catalog, rpg: state.rpg, illustrations: { portrait: illustrations.tools.some(tool => tool.name === 'generate_character_portrait'), cg: illustrations.tools.some(tool => tool.name === 'generate_scene_cg') }, ...illustrations.materials, chapterAnswer: job.payload.rpgChapterAnswer ? JSON.stringify(job.payload.rpgChapterAnswer) : undefined });
         const retrievalTools = aliases ? context.tools.map(tool => ({ ...tool, execute: (args: Record<string, unknown>) => tool.execute({ ...args, ...(typeof args.id === 'string' ? { id: aliases[args.id] ?? args.id } : {}), ...(typeof args.chapterId === 'string' ? { chapterId: aliases[args.chapterId] ?? args.chapterId } : {}) }) })) : context.tools;
         const tools = [...retrievalTools, ...illustrations.tools, ...rpg.tools, ...(extensions?.tools ?? [])];
         if (continuation) {

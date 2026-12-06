@@ -31,7 +31,7 @@ describe('readable prompt editions and additive catalog migration', () => {
   it('selects v3/v5 for fresh settings while retaining all older built-ins byte-for-byte', () => {
     const fresh = defaultPromptTemplates();
     expect(fresh.general!.selected).toBe(NEUTRAL_V3_PRESET_ID);
-    expect(fresh.selected).toEqual({ ...TASK_V5_PRESET_IDS, recall: 'default-recall', authorStyle: 'default-author-style' });
+    expect(fresh.selected).toEqual({ ...TASK_V5_PRESET_IDS, recall: 'default-recall', authorStyle: 'default-author-style', chapterNaming: 'default-chapterNaming', chapterTitles: 'default-chapterTitles', chapterRule: 'default-chapterRule', imagePlacement: 'default-imagePlacement' });
     expect(fresh.general!.presets.find(preset => preset.id === 'general-neutral-v1')).toEqual(neutralGeneralPreset());
     const framework = fresh.general!.presets.find(preset => preset.id === NEUTRAL_V3_PRESET_ID)!;
     expect(framework.textFilter).toBeUndefined();

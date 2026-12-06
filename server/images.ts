@@ -1,3 +1,4 @@
+import { imageDeliveryPrompts } from '../shared/prompt-templates.js';
 import { randomUUID } from 'node:crypto';
 import type { BranchView, ChapterMaterials, Entity, ImageGenerateInput, Job, Settings, StoryImage, StoryState, WritingImageRequest } from '../shared/types.js';
 import { normalizeImageSettings } from '../shared/image-settings.js';
@@ -16,7 +17,6 @@ const stamp = () => new Date().toISOString();
 const entityText = (entity: Entity) => `${entity.kind}：${entity.name}\n${entity.description}\n${entity.facts.map(fact => `${fact.temporal === 'future' ? '未来设定：' : ''}${fact.text}`).join('\n')}`;
 const publicEntity = (entity: Entity) => entity.visibility === 'public' && !entity.facts.some(fact => fact.visibility === 'secret' || fact.temporal === 'future') && (entity.locked || !entity.description.trim() || entity.description === entity.facts.map(fact => fact.text).join('；') || entity.description === rebuildCharacterProfileDescription({ ...entity, description: '' }));
 const associationError = '正文或资料中未能核对这张图片的场景、人物或参考图，请核对后手动重新生成';
-const portraitReferenceLabel = (name: string) => `人物 ${name} 的已有立绘，用于识别人物；是否保留服装、发型等外观特征，由 AI 根据目标场景、上下文与作者要求决定`;
 
 
 /** Requests are explicitly queued once; restarts and failures never repeat a paid call. */
@@ -290,7 +290,7 @@ export class ImageService {
         sourceText = chapter.text.slice(start, end);
       }
       if (!sourceText.trim()) throw new HttpError('用于生成 CG 的剧情不能为空');
-      title = `${chapter.title} · CG`; material = `章节：${chapter.title}\n${input.sceneDescription?.trim() ? `本次绘制的场景：\n${input.sceneDescription.trim()}\n章节正文仅用于理解背景与保持一致。\n` : ''}剧情：\n${sourceText}`;
+      title = `${chapter.title} · CG`; material = `章节：${chapter.title}\n${input.sceneDescription?.trim() ? `本次绘制的场景：\n${input.sceneDescription.trim()}\n` : ''}剧情：\n${sourceText}`;
     }
     if (input.referenceImageId) {
       if (!input.instruction?.trim()) throw new HttpError('请填写对参考图片的修改要求');
@@ -314,8 +314,7 @@ export class ImageService {
         if (reference.visibility === 'secret' || publicState && !this.store.images.visible(reference, publicState, false, new Set(), true)) visibility = 'secret';
       }
     }
-    const task = input.kind === 'portrait' ? '生成人物全身立绘，突出人物外貌、服装与气质。' : input.kind === 'map' ? '依据地点与地理关系生成地图，不要擅自增加未确认的城市或地点。' : input.kind === 'cg' ? '将已发生的剧情绘制为场景 CG，保持人物与环境一致。' : '依据资料生成对应实体的插画。';
-    const description = [task, material, extraDescription && `写作模型对画面的要求：${extraDescription}`].filter(Boolean).join('\n\n');
+    const description = [material, extraDescription && `写作模型对画面的要求：${extraDescription}`].filter(Boolean).join('\n\n');
     if (description.length > 100000) throw new HttpError('生图素材过长，请选择较短的剧情或精简资料');
     const previousScene = input.sceneDescription ? (state.imageIds ?? []).flatMap(id => this.store.images.get(id) ?? []).find(image => image.kind === 'cg' && image.chapterId === input.chapterId && image.sceneDescription === input.sceneDescription) : undefined;
     const placementStatus = input.selection ? 'matched' as const : previousScene?.placementStatus === 'failed' ? 'failed' as const : 'unmatched' as const;
@@ -500,7 +499,7 @@ export class ImageService {
     const state = this.promptState(image); const candidates = new Set(image.writingPrompt ? this.writingReferenceIds(image, state) : this.sceneCharacters(image, state).map(entity => entity.id));
     return this.store.images.activeIds(state).some(id => { const portrait = this.store.images.get(id); return portrait?.kind === 'portrait' && portrait.entityId && candidates.has(imageEntity(state, portrait.entityId)?.id ?? '') && ['queued', 'running'].includes(portrait.status); });
   }
-  private promptInput(image: StoryImage, config: NonNullable<Settings['imageSettings']>): ImagePromptInput {
+  private promptInput(image: StoryImage, config: NonNullable<Settings['imageSettings']>, portraitReferenceLabel: (name: string) => string): ImagePromptInput {
     if (image.writingJobId && image.selectedReferenceImageIds === undefined) {
       const references = this.writingDependencies(image).map(reference => {
         if (reference.status !== 'completed' || !this.store.images.content(reference.id)) throw new HttpError(`参考图「${reference.title}」尚未成功完成，请先处理该参考图，再手动重试 CG`);
@@ -618,10 +617,12 @@ export class ImageService {
       const { provider, config } = this.configuration(image.projectId)!;
       image.status = 'running'; this.save(image);
       if (image.promptStatus !== 'completed') {
-        const input = this.promptInput(image, config); image.materialEntityIds = [...new Set([...(image.materialEntityIds ?? []), ...input.characters.map(character => character.entityId)])];
+        const settings = this.getSettings(image.projectId);
+        const delivery = imageDeliveryPrompts(settings.promptTemplates);
+        const input = this.promptInput(image, config, delivery.portraitLabel); image.materialEntityIds = [...new Set([...(image.materialEntityIds ?? []), ...input.characters.map(character => character.entityId)])];
         if (image.publicMaterial) image.materialFactIds = [...new Set([...(image.materialFactIds ?? []), ...this.promptState(image).entities.filter(entity => image.materialEntityIds!.includes(entity.id)).flatMap(entity => entity.facts.map(fact => fact.id))])];
         this.save(image);
-        const result = image.writingPrompt ? this.writingImagePrompt(image, input) : await this.optimizer(this.getSettings(image.projectId), input, signal);
+        const result = image.writingPrompt ? this.writingImagePrompt(image, input) : await this.optimizer(settings, input, signal);
         const stored = this.store.images.get(image.id);
         if (!stored || stored.status !== 'running' || signal.aborted || this.closed || this.deletingProjects.has(image.projectId)) return;
         if (!this.current(image)) { image.status = 'stale'; image.error = '故事线已有新版本，提示词未应用'; this.save(image); return; }
@@ -634,8 +635,11 @@ export class ImageService {
         image.referenceCharacters = referenceCharacters; image.referenceEntityIds = referenceCharacters.map(character => character.entityId);
         image.referenceImageIds = [...input.references.map(reference => reference.imageId), ...(!manual ? referenceCharacters.map(character => character.imageId) : [])];
         if (image.referenceImageIds.some(id => this.store.images.get(id)?.visibility === 'secret') || !image.publicMaterial && input.characters.some(character => !publicEntity(imageEntity(this.store.revisionState(image.baseRevisionId), character.entityId)!))) image.visibility = 'secret';
-        const labels = [...input.references.map(reference => reference.label), ...(!manual ? referenceCharacters.map(character => portraitReferenceLabel(character.name)) : [])];
-        image.prompt = result.prompt + (labels.length ? '\n\n参考图片按发送顺序对应：\n' + labels.map((label, index) => `参考图 ${index + 1}：${label}`).join('\n') : '');
+        const labels = [...input.references.map(reference => reference.label), ...(!manual ? referenceCharacters.map(character => delivery.portraitLabel(character.name)) : [])];
+        const prompt = delivery.compose(result.prompt, image.writingPrompt ? input.stylePrompt : '', labels);
+        if (!prompt.trim()) throw new HttpError('最终生图提示词为空，请检查生图提示词的编排。');
+        if (prompt.length > 100000) throw new HttpError('最终生图提示词超过 100000 字符，请缩短后重试。');
+        image.prompt = prompt;
         image.generationParameters = resolveImageParameters(config, result.parameters); image.promptStatus = 'completed'; image.promptSource = image.writingPrompt ? 'writing' : 'optimizer'; image.optimizedAt = stamp(); this.save(image);
       }
       if (signal.aborted || this.store.images.get(image.id)?.status !== 'running') return;
@@ -664,7 +668,7 @@ export class ImageService {
       const character = input.characters.find(character => character.entityId === id);
       return character?.imageId ? [character.entityId] : [];
     });
-    return { prompt: [image.writingPrompt, input.stylePrompt && `画风要求：${input.stylePrompt}`].filter(Boolean).join('\n\n'), referenceEntityIds: [...new Set(referenceEntityIds)], parameters: resolveImageParameters(input.config, image.writingParameters ?? {}) };
+    return { prompt: image.writingPrompt!, referenceEntityIds: [...new Set(referenceEntityIds)], parameters: resolveImageParameters(input.config, image.writingParameters ?? {}) };
   }
   private writingReferenceIds(image: StoryImage, state: StoryState): string[] {
     const names = image.writingReferenceNames ?? state.entities.filter(entity => entity.kind === 'character' && !entity.mergedInto && [entity.name, ...entity.aliases].some(name => name.trim() && image.writingPrompt!.includes(name))).map(entity => entity.name);

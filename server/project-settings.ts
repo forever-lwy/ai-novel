@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectSettingsOverrides, ProjectSettingsRecord } from '../shared/types.js';
-import { validatePromptTemplates } from '../shared/prompt-templates.js';
+import { promptTasks, validatePromptTemplates } from '../shared/prompt-templates.js';
 import { parseProjectSettingsOverrides } from './settings-schema.js';
 
 const failure = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
@@ -11,7 +11,7 @@ export function readProjectSettings(db: DatabaseSync, projectId: string): Projec
   const row = db.prepare('SELECT revision,data FROM project_settings WHERE project_id=?').get(projectId);
   if (!row) return { revision: '0', overrides: {} };
   const overrides: ProjectSettingsOverrides = JSON.parse(String(row.data));
-  if (overrides.promptTemplates && (!overrides.promptTemplates.presets.recall || !overrides.promptTemplates.presets.authorStyle)) overrides.promptTemplates = validatePromptTemplates(overrides.promptTemplates);
+  if (overrides.promptTemplates && promptTasks.some(task => !overrides.promptTemplates!.presets[task])) overrides.promptTemplates = validatePromptTemplates(overrides.promptTemplates);
   return { revision: String(row.revision), overrides };
 }
 

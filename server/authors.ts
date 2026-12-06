@@ -186,7 +186,7 @@ export class AuthorLibrary {
     const settings = this.settings();
     const provider = analysisProvider(settings);
     const signal = this.controller.signal;
-    const build = (sourceText: string) => structuredRequest({ ...compileTaskPrompt(settings.promptTemplates, 'authorStyle', { projectTitle: filename, sourceText }), signal });
+    const build = (sourceText: string, authorStylePhase: 'merge' | 'fragment') => structuredRequest({ ...compileTaskPrompt(settings.promptTemplates, 'authorStyle', { projectTitle: filename, sourceText }, { authorStylePhase }), signal });
     const analyze = async (request: ModelRequest) => {
       const { value } = await this.generate(provider, request, result => resultSchema.parse(result).profile);
       signal.throwIfAborted();
@@ -199,10 +199,9 @@ export class AuthorLibrary {
       const text = novelText(filename, original.original as Uint8Array);
       while (processed < text.length) {
         const { end, request } = nextFragment(text, processed, fragment => build([
-          '细读本段，更新这一本书的完整笔法笔记。抓住有辨识度的细节选择、句法和叙述距离，转述原文现象，再写成可移用于另一题材的落笔方法。比较前后片段，保留有依据的细节和适用条件；新反例用来校正概括。剔除旧笔记中的题材推断。',
           analysis && `本书前面片段的观察\n${analysis}`,
           `小说正文片段\n${fragment}`,
-        ].filter(Boolean).join('\n\n')), provider);
+        ].filter(Boolean).join('\n\n'), 'fragment'), provider);
         analysis = await analyze(request);
         processed = end;
         this.db.prepare(`UPDATE ${queue} SET analysis=?,processed=? WHERE id=?`).run(analysis, processed, id);
@@ -214,7 +213,7 @@ export class AuthorLibrary {
       : this.author(authorId).profile;
     let profile = analysis;
     if (previous) {
-      const request = build(`把两份笔记合成可用于全新题材的文笔档案。保留能辨认这位作者的细部和落笔顺序，给出观察依据与可执行的写法。跨书反复出现的写法可列为习惯；只在某类场面、某个视角或某一本书出现的手法写明适用条件。遇到反例，分别说明何时采用哪种写法。清除旧档案中对题材、主题、立场和剧情走向的偏好，切勿用抽象形容词取代具体笔法。\n\n已有作者档案\n${previous}\n\n新增小说的写作特点\n${analysis}`);
+      const request = build(`已有作者档案\n${previous}\n\n新增小说的写作特点\n${analysis}`, 'merge');
       if (!fits(provider, request)) throw new HttpError('合并作者档案超出模型上下文，请调整全局模型参数或分析预设后继续。本书分析已保存。');
       profile = await analyze(request);
     }

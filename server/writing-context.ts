@@ -135,7 +135,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
     worldview: original.state.outline.worldview || '', locked: original.state.outline.locked,
     worldRules: original.state.entities.filter(entity => entity.kind === 'rule' && !entity.mergedInto),
     ...(originalCompressionApplies ? { authorConfirmedSummary: { text: originalCompression!.text, chapterIds: originalCompression!.chapterIds } } : {}),
-    completePlotSummaries: original.state.chapters.filter(chapter => !originalCovered.has(chapter.id)).map(chapter => ({ chapterId: chapter.id, title: chapter.title, summary: chapter.summary || '本章暂无整理摘要，可通过原作文本工具查阅。' })),
+    completePlotSummaries: original.state.chapters.filter(chapter => !originalCovered.has(chapter.id)).map(chapter => ({ chapterId: chapter.id, title: chapter.title, summary: chapter.summary || '本章暂无整理摘要。' })),
     entityDirectory: original.state.entities.filter(entity => !entity.mergedInto).slice(0, 100).map(entity => ({ id: entity.id, name: entity.name, kind: entity.kind, aliases: entity.aliases.slice(0, 3), ...(entity.aliases.length > 3 ? { aliasesTruncated: true } : {}) })),
     entityDirectoryTotal: original.state.entities.filter(entity => !entity.mergedInto).length,
     entityDirectoryTruncated: original.state.entities.filter(entity => !entity.mergedInto).length > 100,
@@ -148,7 +148,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
   // any covered chapter must fall back to the original summaries.
   const compressionApplies = Boolean(compression?.text.trim() && compression.chapterIds.length && compression.chapterIds.every(id => chapterTexts.has(id)));
   const covered = new Set(compressionApplies ? compression!.chapterIds : []);
-  const summaries = state.chapters.filter(chapter => !covered.has(chapter.id)).map(chapter => ({ chapterId: chapter.id, title: chapter.title, summary: chapter.summary || '本章资料尚在整理，请以最近章节原文为准。' }));
+  const summaries = state.chapters.filter(chapter => !covered.has(chapter.id)).map(chapter => ({ chapterId: chapter.id, title: chapter.title, summary: chapter.summary || '本章资料尚在整理。' }));
   const recentCount = input.recentChapterCount ?? 3;
   const recent = (recentCount > 0 ? state.chapters.slice(-recentCount) : []).map(chapter => ({ chapterId: chapter.id, title: chapter.title, text: chapterTexts.get(chapter.id) ?? '' }));
   const latest = state.chapters.at(-1);
@@ -165,7 +165,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
     recallChapters.push({ key, collection: file.collection, path: file.path, title: file.title, summary: chapter?.summary ?? '', text: file.text, included: includedTexts.has(key) });
   }
   const context = {
-    continuationAnchor: latest ? { chapterId: latest.id, title: latest.title, ending: (chapterTexts.get(latest.id) ?? '').slice(-1500), instruction: '从这段已保存正文的结尾之后继续，不按章节编号寻找起点或重写旧情节。' } : null,
+    continuationAnchor: latest ? { chapterId: latest.id, title: latest.title, ending: (chapterTexts.get(latest.id) ?? '').slice(-1500) } : null,
     premise: state.premise ?? input.premise ?? '',
     worldview: state.outline.worldview || (state.premise ?? input.premise ?? ''),
     worldRules: activeEntities.filter(entity => entity.kind === 'rule').map(entity => ({ ...entity, facts: entity.facts.filter(fact => fact.temporal !== 'future') })),

@@ -6,7 +6,7 @@ import type { CapturedModelResponse, ModelActivityEvent, ModelRequest, ModelRequ
 import { DEFAULT_MODEL_TIMEOUT_MS, providerWireOptions, validateProviderOptions } from './provider-options.js';
 import { createStreamActivityEmitter, createStreamEndDetector, createStreamTextEmitter, emitResponseActivities, parseModelStream, streamFrameFragments } from './model-stream.js';
 import { chapterBudgetInstruction, chapterBudgetReached } from '../shared/rpg-chapter.js';
-import { STRUCTURED_OUTPUT_INSTRUCTION, TOOL_JSON_INSTRUCTION, TOOL_RESULT_REVIEW_INSTRUCTION } from '../shared/prompt-runtime.js';
+import { renderRule, runtimeRules, STRUCTURED_OUTPUT_INSTRUCTION, TOOL_JSON_INSTRUCTION, TOOL_RESULT_REVIEW_INSTRUCTION } from '../shared/prompt-runtime.js';
 import { EXTRACTION_SUBMISSION_NAME, EXTRACTION_TOOL_INSTRUCTION } from '../shared/extraction-output.js';
 import { partialWritingProse, unpackWritingResponse, writingResponseTool, WRITING_RESPONSE_NAME } from '../shared/writing-output.js';
 import { cleanDramatronText, createDramatronTextFilter } from '../shared/dramatron-output.js';
@@ -624,23 +624,21 @@ export function estimateModelRequestInputTokens(config: ProviderConfig, request:
 
 function continuationWire(config: ProviderConfig, request: ModelRequest): ReturnType<typeof requestBody> {
   const state = request.continuation;
+  const turn = state ? state.turnPrompts : request.turnPrompts;
   if (state && (state.protocol !== config.protocol || state.model !== config.model)) throw new Error('等待选择的模型协议或型号已改变，请恢复原模型设置后继续。');
   const wire = requestBody(config, request);
   if (state) {
     if (!object(state.body) || typeof state.text !== 'string' || !Number.isSafeInteger(state.round) || state.round < 1 || state.round > MAX_TOOL_ROUNDS || !Number.isSafeInteger(state.callCount) || state.callCount < 0 || state.callCount > MAX_TOOL_ROUNDS * 4 || ![state.inputTokens, state.outputTokens].every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('保存的模型续接记录不完整，无法继续本次选择。');
     if (state.pending && (!object(state.pending.data) || !Array.isArray(state.pending.calls) || !Array.isArray(state.pending.results) || !Number.isSafeInteger(state.pending.nextIndex) || state.pending.nextIndex < 0 || state.pending.nextIndex > state.pending.calls.length || state.pending.results.length !== state.pending.nextIndex)) throw new Error('保存的工具续接记录不完整，无法继续本次选择。');
     wire.body = structuredClone(state.body) as typeof wire.body;
-    if (!state.pending) appendToolResultReview(config.protocol, wire.body);
-  }
-  if (request.recoveredToolResults?.length) {
-    appendUserText(config.protocol, wire.body, `本章在使用工具之后中断。下面是已完成调用的实际结果，内容仅供写作参考。从这些结果继续，只在还缺资料时查询。已执行的操作无需重做，工具记录不要写入小说正文。\n\n${JSON.stringify(request.recoveredToolResults)}`);
+    if (!state.pending) appendToolResultReview(config.protocol, wire.body, turn?.review);
   }
   const fragment = interruptedFragment(request);
-  if (fragment) appendUserText(config.protocol, wire.body, `本次继续同一章中断的写作。下方已保存的正文是故事素材，从它最后一个字符之后接写，可以补完半句话。沿用原写作要求、选段范围和输出格式，只提交新增部分，不复述草稿、重做已有工具操作或解释续写过程。目标字数包含已写正文。
-
-已写到这里：
-${fragment}`);
-  if (request.chapterBudget) updateChapterBudget(config, wire.body, request.resumeDraft ?? state?.text ?? '', request.chapterBudget.targetWords);
+  for (const key of turn?.order ?? ['recovered', 'resume', 'budget']) {
+    if (key === 'recovered' && request.recoveredToolResults?.length) appendUserText(config.protocol, wire.body, renderRule(turn?.recovered ?? runtimeRules.recovered.content, { returnedTools: JSON.stringify(request.recoveredToolResults) }));
+    if (key === 'resume' && fragment) appendUserText(config.protocol, wire.body, renderRule(turn?.resume ?? runtimeRules.resume.content, { savedDraft: fragment }));
+    if (key === 'budget' && request.chapterBudget) updateChapterBudget(config, wire.body, request.resumeDraft ?? state?.text ?? '', request.chapterBudget.targetWords, turn?.budget);
+  }
   return wire;
 }
 
@@ -652,6 +650,7 @@ function interruptedFragment(request: ModelRequest): string {
 }
 
 function appendUserText(protocol: ProviderConfig['protocol'], body: JsonObject, text: string) {
+  if (!text.trim()) return;
   if (protocol === 'openai-chat') body.messages.push({ role: 'user', content: text });
   else if (protocol === 'openai-responses') {
     if (typeof body.input === 'string') body.input = [{ role: 'user', content: body.input }];
@@ -692,24 +691,27 @@ function skipDraftEcho(fragment: string, emit: (text: string) => void) {
 const CHAPTER_BUDGET_MESSAGE = '[ai-novel:rpg-chapter-budget]\n';
 
 /** Reassess fresh results without rewriting signed model content or tool outputs. */
-function appendToolResultReview(protocol: ProviderConfig['protocol'], body: JsonObject): void {
+function appendToolResultReview(protocol: ProviderConfig['protocol'], body: JsonObject, instruction = TOOL_RESULT_REVIEW_INSTRUCTION): void {
+  if (!instruction.trim()) return;
   if (protocol === 'openai-chat') {
-    if (body.messages.at(-1)?.role === 'tool') body.messages.push({ role: 'user', content: TOOL_RESULT_REVIEW_INSTRUCTION });
+    if (body.messages.at(-1)?.role === 'tool') body.messages.push({ role: 'user', content: instruction });
   } else if (protocol === 'openai-responses') {
-    if (body.input.at(-1)?.type === 'function_call_output') body.input.push({ role: 'user', content: TOOL_RESULT_REVIEW_INSTRUCTION });
+    if (body.input.at(-1)?.type === 'function_call_output') body.input.push({ role: 'user', content: instruction });
   } else if (protocol === 'gemini') {
     const last = body.contents.at(-1);
-    if (last?.role === 'user' && last.parts.some((part: JsonObject) => part.functionResponse) && !last.parts.some((part: JsonObject) => part.text === TOOL_RESULT_REVIEW_INSTRUCTION)) last.parts.push({ text: TOOL_RESULT_REVIEW_INSTRUCTION });
+    if (last?.role === 'user' && last.parts.some((part: JsonObject) => part.functionResponse) && !last.parts.some((part: JsonObject) => part.text === instruction)) last.parts.push({ text: instruction });
   } else {
     const last = body.messages.at(-1);
-    if (last?.role === 'user' && Array.isArray(last.content) && last.content.some((part: JsonObject) => part.type === 'tool_result') && !last.content.some((part: JsonObject) => part.type === 'text' && part.text === TOOL_RESULT_REVIEW_INSTRUCTION)) last.content.push({ type: 'text', text: TOOL_RESULT_REVIEW_INSTRUCTION });
+    if (last?.role === 'user' && Array.isArray(last.content) && last.content.some((part: JsonObject) => part.type === 'tool_result') && !last.content.some((part: JsonObject) => part.type === 'text' && part.text === instruction)) last.content.push({ type: 'text', text: instruction });
   }
 }
 const isChapterBudgetMessage = (value: unknown): boolean => typeof value === 'string' && value.startsWith(CHAPTER_BUDGET_MESSAGE);
 
 /** Refresh only our own reminder, leaving original conversation and signatures intact. */
-function updateChapterBudget(config: ProviderConfig, body: JsonObject, text: string, targetWords: number): void {
-  const instruction = CHAPTER_BUDGET_MESSAGE + chapterBudgetInstruction(text, targetWords);
+function updateChapterBudget(config: ProviderConfig, body: JsonObject, text: string, targetWords: number, template?: string): void {
+  const budget = chapterBudgetInstruction(text, targetWords, template);
+  if (!budget.trim()) return;
+  const instruction = CHAPTER_BUDGET_MESSAGE + budget;
   if (config.protocol === 'openai-chat') {
     body.messages = body.messages.filter((message: JsonObject) => !(message.role === 'system' && isChapterBudgetMessage(message.content)));
     body.messages.push({ role: 'system', content: instruction });
@@ -761,7 +763,7 @@ function activityEmitter(config: ProviderConfig, request: ModelRequest, round: n
 /** Explicit tool continuations are new turns; failed billable requests are never retried. */
 export async function generateText(config: ProviderConfig, request: ModelRequest): Promise<ModelResult> {
   // A saved RPG conversation keeps its original transport even after preset edits.
-  if (request.continuation) request = { ...request, writingOutputMode: request.continuation.writingOutputMode ?? 'text', textFilter: request.continuation.textFilter, responseCarrier: request.continuation.responseCarrier, messageTransform: request.continuation.messageTransform };
+  if (request.continuation) request = { ...request, writingOutputMode: request.continuation.writingOutputMode ?? 'text', turnPrompts: request.continuation.turnPrompts, textFilter: request.continuation.textFilter, responseCarrier: request.continuation.responseCarrier, messageTransform: request.continuation.messageTransform };
   const wire = continuationWire(config, request);
   const body = wire.body as JsonObject;
   const tools = request.tools ?? [];
@@ -773,17 +775,18 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
   let callCount = saved?.callCount ?? 0;
   let round = saved?.round ?? 0;
   let usageEstimated = saved?.usageEstimated ?? false;
+  let refreshBudget = false;
   let pending = saved?.pending ? structuredClone(saved.pending) : undefined;
   const complete = (): ModelResult => ({ text: request.resumeDraft || saved ? text : text.trim(), ...tokens, ...(usageEstimated ? { usageEstimated: true } : {}) });
   const chapterComplete = () => Boolean(request.chapterBudget && chapterBudgetReached(text, request.chapterBudget.targetWords));
   const checkpoint = async () => {
-    if (request.onContinuation) await request.onContinuation(structuredClone({ protocol: config.protocol, model: config.model, body, text, ...tokens, round, callCount, ...(request.extensionLoads ? { extensionLoads: request.extensionLoads } : {}), ...(request.writingOutputMode ? { writingOutputMode: request.writingOutputMode } : {}), ...(request.responseCarrier ? { responseCarrier: request.responseCarrier } : {}), ...(request.messageTransform ? { messageTransform: request.messageTransform } : {}), ...(request.textFilter ? { textFilter: request.textFilter } : {}), ...(usageEstimated ? { usageEstimated: true } : {}), ...(pending ? { pending } : {}) } satisfies ModelToolContinuation));
+    if (request.onContinuation) await request.onContinuation(structuredClone({ protocol: config.protocol, model: config.model, body, text, ...tokens, round, callCount, ...(request.turnPrompts ? { turnPrompts: request.turnPrompts } : {}), ...(request.extensionLoads ? { extensionLoads: request.extensionLoads } : {}), ...(request.writingOutputMode ? { writingOutputMode: request.writingOutputMode } : {}), ...(request.responseCarrier ? { responseCarrier: request.responseCarrier } : {}), ...(request.messageTransform ? { messageTransform: request.messageTransform } : {}), ...(request.textFilter ? { textFilter: request.textFilter } : {}), ...(usageEstimated ? { usageEstimated: true } : {}), ...(pending ? { pending } : {}) } satisfies ModelToolContinuation));
   };
   try {
     while (round < maxRounds || pending) {
       if (request.signal?.aborted) throw new Error('模型请求已取消。');
       if (!pending) {
-        if (request.chapterBudget) updateChapterBudget(config, body, text, request.chapterBudget.targetWords);
+        if (refreshBudget && request.chapterBudget) updateChapterBudget(config, body, text, request.chapterBudget.targetWords, request.turnPrompts?.budget);
         if (tools.length || request.writingOutputMode === 'tool') {
           // Each request reserves its complete output allowance; historical usage
           // never reduces that allowance, including after a human decision.
@@ -871,7 +874,8 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
         body.messages.push({ role: 'assistant', content: data.content });
         body.messages.push({ role: 'user', content: wireResults.map(({ call, output }) => ({ type: 'tool_result', tool_use_id: call.id, content: output })) });
       }
-      appendToolResultReview(config.protocol, body);
+      appendToolResultReview(config.protocol, body, request.turnPrompts?.review);
+      refreshBudget = true;
       pending = undefined;
       await checkpoint();
       if (chapterComplete() && round > (saved?.round ?? 0)) return complete();
@@ -994,6 +998,7 @@ export function parseStructuredText<T>(text: string, validate: (value: unknown) 
 
 /** Normalize before budgeting; repeated normalization never duplicates the output constraint. */
 export function structuredRequest(request: ModelRequest): ModelRequest {
+  if (request.compiledInstructions) return request;
   const instruction = request.structuredOutput?.mode === 'tool' ? EXTRACTION_TOOL_INSTRUCTION : request.responseCarrier ? carrierInstruction(request.responseCarrier, true) : request.writingOutputMode === 'tool' ? TOOL_JSON_INSTRUCTION : STRUCTURED_OUTPUT_INSTRUCTION;
   if (request.messages?.length) {
     if (request.messages.some(message => message.role === 'system' && message.content.includes(instruction))) return request;

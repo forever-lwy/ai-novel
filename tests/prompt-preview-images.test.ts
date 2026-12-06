@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { buildApp } from '../server/app.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { activePromptPreset } from '../shared/prompt-templates.js';
-import type { PromptPreviewInput, PromptPreviewResult } from '../shared/prompt-runtime.js';
+import { promptLayout, type PromptPreviewInput, type PromptPreviewResult } from '../shared/prompt-runtime.js';
 import type { ImageSettings, ModelRequest, ProjectSettingsView } from '../shared/types.js';
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -23,8 +23,8 @@ async function context() {
   ctx.settings.save(settings);
   const login = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'preview-images-password' } });
   const cookies = { session: login.cookies[0].value };
-  const preview = async (imageSettings: ImageSettings) => {
-    const draft: PromptPreviewInput = { task: 'writing', protocol: 'openai-chat', templates: settings.promptTemplates!, variables: { mode: 'original', context: '林舟在城门前。', instruction: '继续创作', maxWords: '1000' }, imageSettings,
+  const preview = async (imageSettings: ImageSettings, templates = settings.promptTemplates!) => {
+    const draft: PromptPreviewInput = { task: 'writing', protocol: 'openai-chat', templates, variables: { mode: 'original', context: '林舟在城门前。', instruction: '继续创作', maxWords: '1000' }, imageSettings,
       runtime: { illustrations: { portrait: imageSettings.autoPortrait, cg: imageSettings.autoCG } } };
     const response = await ctx.app.inject({ method: 'POST', url: '/api/settings/prompt-preview', cookies, payload: draft });
     expect(response.statusCode).toBe(200);
@@ -55,12 +55,21 @@ it('previews unsaved global drawing drafts without persisting settings or accept
 it('previews effective project drawing settings with the same fixed parameters as the actual writing request', async () => {
   const ctx = await context(); const project = ctx.store.createProject({ title: '项目画风验证' });
   const overrides: ImageSettings = { ...ctx.savedSettings.imageSettings!, protocol: 'gemini', model: 'gemini-3.1-flash-image', stylePrompt: '项目专用油画', size: '1024x1024', aspectRatio: '16:9', imageSize: '2K', useCharacterReferences: false };
+  const promptTemplates = structuredClone(ctx.savedSettings.promptTemplates!);
+  const general = activePromptPreset(promptTemplates, 'general');
+  const rules = promptLayout(general, 'general');
+  general.blocks.unshift(
+    { ...rules.find(block => block.runtimeKey === 'illustrations')!, content: '本作品只为明确出现的场景绘图。' },
+    { ...rules.find(block => block.runtimeKey === 'boundary')!, enabled: false },
+  );
   const url = `/api/projects/${project.id}/settings`;
-  const saved = await ctx.app.inject({ method: 'PUT', url, cookies: ctx.cookies, payload: { revision: '0', overrides: { imageSettings: overrides } } });
+  const saved = await ctx.app.inject({ method: 'PUT', url, cookies: ctx.cookies, payload: { revision: '0', overrides: { imageSettings: overrides, promptTemplates } } });
   expect(saved.statusCode).toBe(200);
   const view = saved.json<ProjectSettingsView>();
   const beforeGlobal = ctx.settings.meta('settings'); const beforeProject = (await ctx.app.inject({ url, cookies: ctx.cookies })).body;
-  const { result } = await ctx.preview(view.effective.imageSettings!);
+  const { result } = await ctx.preview(view.effective.imageSettings!, view.effective.promptTemplates);
+  expect(result.messages[0].content).toBe('本作品只为明确出现的场景绘图。');
+  expect(result.body).not.toContain('# 资料边界与查询');
   const drawing = result.runtimeBlocks.find(block => block.name === '本次绘图设置')!.content;
   expect(drawing).toContain('画风：项目专用油画'); expect(drawing).toContain('画幅比例 aspectRatio：固定为 16:9');
   expect(drawing).toContain('分辨率 imageSize：固定为 2K'); expect(drawing).toContain('人物参考图：关闭');
@@ -77,6 +86,8 @@ it('previews effective project drawing settings with the same fixed parameters a
   const job = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: ctx.store.getBranch(project.mainBranchId).revisionId, mode: 'original', title: '城门', instruction: '继续创作' });
   await vi.waitFor(() => expect(engine.listJobs(project.id).find(value => value.id === job.id)?.status).toBe('completed'));
   expect(requests).toHaveLength(1);
+  expect(requests[0].messages?.[0]).toEqual(result.messages[0]);
+  expect(requests[0].system).not.toContain('# 资料边界与查询');
   expect(requests[0].messages?.some(message => message.content.includes(drawing))).toBe(true);
   expect(requests[0].tools?.some(tool => tool.name === 'generate_scene_cg')).toBe(true);
   expect(JSON.stringify(requests[0].tools)).not.toContain('项目专用油画');

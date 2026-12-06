@@ -24,8 +24,8 @@ export function parseRecallSelection(value: unknown, candidates: RecallChapter[]
 
 export function writingReferences(source: RewriteSource | undefined, recalled: RecallChapter[]): string {
   const parts: string[] = [];
-  if (source) parts.push(`# 改写目标章节完整原文\n\n标题：${source.title}\n章节标识：${source.chapterId}\n${source.selection ? `本次仅替换作者选定的片段（字符范围 ${source.selection.start}–${source.selection.end}），以下整章用于理解前后文，不扩大改写范围。` : '本次改写这篇章节；以下是完整原文，不受最近章节数量设置影响。'}\n\n${source.text}`);
-  if (recalled.length) parts.push('# 写作前召回的完整原文\n\n先阅读下列完整章节再创作。当前故事以本线正文和作者要求为准；原作仅供参考，原作后续不代表本线已发生，也不强制照搬。\n\n' + recalled.map(chapter => `## ${chapter.title}\n\n来源：${chapter.collection === 'story' ? '当前故事' : '固定原作参考'}\n原文路径：${chapter.path}\n\n${chapter.text}`).join('\n\n'));
+  if (source) parts.push(`# 改写目标章节完整原文\n\n标题：${source.title}\n章节标识：${source.chapterId}\n${source.selection ? `选定片段：字符范围 ${source.selection.start}–${source.selection.end}` : '选定范围：整章'}\n\n${source.text}`);
+  if (recalled.length) parts.push(recalled.map(chapter => `## ${chapter.title}\n\n来源：${chapter.collection === 'story' ? '当前故事' : '固定原作参考'}\n原文路径：${chapter.path}\n\n${chapter.text}`).join('\n\n'));
   return parts.join('\n\n');
 }
 

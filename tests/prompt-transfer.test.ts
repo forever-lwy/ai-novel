@@ -112,7 +112,7 @@ describe('portable presets, tasks and full prompt backup', () => {
     if (scope !== 'general') {
       expect(first.templates.general!.selected).toBe(NEUTRAL_PRESET_ID); expect(imported.generalPresetId).toBe(first.generalPresetId);
       for (const task of promptTasks.filter(task => task !== scope)) expect(first.templates.selected[task]).toBe(settings.selected[task]);
-      expect(first.templates.general!.presets.find(preset => preset.id === imported.generalPresetId)?.responseCarrier).toEqual(data.generalPreset!.responseCarrier);
+      expect(first.templates.general!.presets.find(preset => preset.id === imported.generalPresetId)?.responseCarrier).toEqual(data.generalPreset?.responseCarrier);
     }
   });
   it('imports legacy v1 tasks independently and supports standalone v2 exports', () => {
