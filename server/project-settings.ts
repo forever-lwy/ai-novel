@@ -13,6 +13,7 @@ export function readProjectSettings(db: DatabaseSync, projectId: string): Projec
   let overrides: ProjectSettingsOverrides = JSON.parse(String(row.data));
   if (overrides.tasks && 'recall' in overrides.tasks) overrides = parseProjectSettingsOverrides(overrides);
   if (overrides.promptTemplates && promptTasks.some(task => !overrides.promptTemplates!.presets[task])) overrides.promptTemplates = validatePromptTemplates(overrides.promptTemplates);
+  if (overrides.promptTemplates) overrides.promptTemplates.layoutVersion = 1;
   return { revision: String(row.revision), overrides };
 }
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { CapturedModelResponse, ExtractionResult, GenerateInput, ImageSettings, Job, JobKind, ModelActivityEvent, ModelOutputDetail, ModelOutputRecord, ModelOutputSummary, ModelRequest, OutputIssue, OutputStage, ProviderConfig, ModelRole, Settings, StoryState, WritingActivity, WritingEvent, PromptTask } from '../shared/types.js';
 import { normalizeModelSettings, resolveModelConfig } from '../shared/model-settings.js';
 import { normalizeTaskSettings } from '../shared/task-settings.js';
+import { previewFields, PromptPreviewTrace } from './prompt-preview.js';
 import { compileTaskPrompt, imageDeliveryPrompts, normalizePromptTemplates } from '../shared/prompt-templates.js';
 import { writingResponseTool } from '../shared/writing-output.js';
 import type { PromptRuntime, PromptPreviewInput, PromptPreviewResult } from '../shared/prompt-runtime.js';
@@ -644,24 +645,32 @@ export class StoryEngine {
     const { task, templates, variables, runtime, protocol } = input;
     const extensions = task === 'architecture' ? this.extensions?.session() : undefined;
     const illustrations: { tools: ModelTool[]; materials?: Pick<PromptRuntime, 'illustrationSettings' | 'drawingStyle' | 'drawingGuidance'> } = task === 'architecture' ? this.imageTools('', runtime.illustrations ?? { portrait: false, cg: false }, input.imageSettings) : { tools: [] };
-    const compiled = compileTaskPrompt(templates, task, variables, { ...runtime, extensionsCatalog: extensions?.catalog, ...illustrations.materials });
+    const trace = new PromptPreviewTrace();
+    const compiled = compileTaskPrompt(templates, task, variables, { ...runtime, extensionsCatalog: extensions?.catalog, ...illustrations.materials }, trace);
     const tools: ModelTool[] = [];
     if (task === 'architecture') tools.push(...buildWritingContext({ state: emptyState(), chapterText: () => '' }).tools, ...illustrations.tools);
     if (task === 'writing' && variables.mode === 'rpg' && runtime.rpg) tools.push(...this.rpgTools('').tools);
     if (extensions) tools.push(...extensions.tools);
     const request: ModelRequest = { ...compiled, tools, ...(task === 'writing' && variables.mode === 'rpg' ? { chapterBudget: { targetWords: normalizeChapterWords(Number(variables.maxWords)) } } : {}) };
-    const body = buildRequestSnapshot({ id: 'preview', name: '提示词预览', protocol, baseUrl: 'https://preview.invalid', model: 'preview-model', maxOutputTokens: 4096, contextTokens: 2000000 }, request).body;
-    const native = JSON.parse(body);
-    const messages = protocol === 'openai-chat' ? native.messages : protocol === 'openai-responses' ? native.input : protocol === 'gemini'
-      ? [...(native.systemInstruction ? [{ role: 'system', content: native.systemInstruction.parts.map((part: { text: string }) => part.text).join('\n\n') }] : []), ...native.contents.map((message: { role: string; parts: { text: string }[] }) => ({ role: message.role === 'model' ? 'assistant' : 'user', content: message.parts.map(part => part.text).join('\n\n') }))]
-      : [...(native.system ? [{ role: 'system', content: native.system }] : []), ...native.messages.map((message: { role: string; content: string | { text: string }[] }) => ({ role: message.role, content: typeof message.content === 'string' ? message.content : message.content.map(part => part.text).join('\n\n') }))];
-    const previewTools: PromptPreviewResult['tools'] = protocol === 'openai-chat' ? (native.tools ?? []).map((tool: { function: { name: string; description: string; parameters: Record<string, unknown> } }) => tool.function)
-      : protocol === 'gemini' ? (native.tools?.[0]?.functionDeclarations ?? []).map((tool: { name: string; description: string; parameters?: Record<string, unknown>; parametersJsonSchema?: Record<string, unknown> }) => ({ name: tool.name, description: tool.description, parameters: tool.parametersJsonSchema ?? tool.parameters }))
-      : protocol === 'claude' ? (native.tools ?? []).map((tool: { name: string; description: string; input_schema: Record<string, unknown> }) => ({ name: tool.name, description: tool.description, parameters: tool.input_schema }))
-      : (native.tools ?? []).map(({ name, description, parameters }: { name: string; description: string; parameters: Record<string, unknown> }) => ({ name, description, parameters }));
-    const imageDelivery = task === 'image' ? imageDeliveryPrompts(templates) : undefined;
-    const imagePrompt = imageDelivery?.compose(input.imageExample?.prompt ?? '信使在雨夜的码头拾起怀表。', input.imageExample?.fromWriting ? input.imageSettings?.stylePrompt ?? '' : '', [imageDelivery.portraitLabel('示例信使')]);
-    return { messages, runtimeBlocks: compiled.runtimeBlocks, tools: previewTools, body, ...(imagePrompt !== undefined ? { imagePrompt } : {}) };
+    const provider: ProviderConfig = { id: 'preview', name: '提示词预览', protocol, baseUrl: 'https://preview.invalid', model: 'preview-model', maxOutputTokens: 4096, contextTokens: 2000000 };
+    const body = buildRequestSnapshot(provider, request).body;
+    const actual = previewFields(body, protocol);
+    const marked = previewFields(buildRequestSnapshot(provider, request, trace.wire).body, protocol);
+    const format = compiled.messageTransform ? 'Reborn 消息重排' : compiled.responseCarrier?.archive ? '结果工具归档格式' : '接口消息格式';
+    const sources: PromptPreviewResult['sources'] = { origins: trace.origins,
+      messages: actual.messages.map((message, i) => trace.spans(marked.messages[i]?.content ?? '', message.content, format)),
+      tools: actual.tools.map((tool, i) => ({
+        description: trace.spans(marked.tools[i].description, tool.description, '工具说明 · ' + tool.name),
+        parameters: trace.spans(JSON.stringify(marked.tools[i].parameters, null, 2), JSON.stringify(tool.parameters, null, 2), '工具参数 · ' + tool.name, true),
+      })),
+    };
+    if (task !== 'image') return { ...actual, runtimeBlocks: compiled.runtimeBlocks, body, sources };
+    const picture = input.imageExample?.prompt ?? '信使在雨夜的码头拾起怀表。';
+    const style = input.imageExample?.fromWriting ? input.imageSettings?.stylePrompt ?? '' : '';
+    const imageText = (delivery: ReturnType<typeof imageDeliveryPrompts>) => delivery.compose(picture, style, [delivery.portraitLabel('示例信使')]);
+    const imagePrompt = imageText(imageDeliveryPrompts(templates));
+    sources.imagePrompt = trace.spans(imageText(imageDeliveryPrompts(templates, trace.mark)), imagePrompt, '图片接口');
+    return { ...actual, runtimeBlocks: compiled.runtimeBlocks, body, sources, imagePrompt };
   }
   private compressionSegments(source: string, provider: ProviderConfig, job: Job): string[] {
     const config = normalizePromptTemplates(this.getSettings(job.projectId).promptTemplates);

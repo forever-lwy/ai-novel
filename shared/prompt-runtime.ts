@@ -61,8 +61,20 @@ export interface PromptPreviewResult {
   tools: { name: string; description: string; parameters: Record<string, unknown> }[];
   body: string;
   imagePrompt?: string;
+  sources: {
+    origins: PromptOrigin[];
+    messages: PromptSourceSpan[][];
+    tools: { description: PromptSourceSpan[]; parameters: PromptSourceSpan[] }[];
+    imagePrompt?: PromptSourceSpan[];
+  };
 }
 
+export interface PromptOrigin { scope: PromptScope | 'material' | 'interface'; name: string; presetId?: string; presetName?: string; blockId?: string; legacy?: boolean; builtin?: boolean }
+export interface PromptSourceSpan { origin: number; length: number }
+export interface PromptAssemblyTrace {
+  message(target: PromptMessage, text: string, origin: PromptOrigin): void;
+  turn(key: 'budget' | 'resume' | 'recovered', origin: PromptOrigin): void;
+}
 
 type Values = Record<string, string | number | undefined>;
 interface RuleContext { variables: Values; runtime: PromptRuntime; task: PromptTask }
@@ -190,18 +202,20 @@ export const ruleAppliesToTask = (key: RuntimePromptKey, task: PromptTask) => {
 };
 export const ruleVariables = (key: RuntimePromptKey) => [...new Set(Array.from(runtimeRules[key].content.matchAll(/\{\{([^{}]+)\}\}/g), match => match[1]))];
 
-/** Old catalogs use the same virtual defaults as new presets until an author edits the layout. */
-export function promptLayout(preset: PromptPreset, scope: PromptScope): PromptBlock[] {
-  if (scope !== 'general' && preset.useGeneral !== false) return preset.blocks.filter(block => !block.runtimeKey);
-  const keys = new Set(preset.blocks.map(block => block.runtimeKey));
+/** Frameworks own their ordinary messages and slots. Task rules are virtual until edited. */
+export function promptLayout(preset: PromptPreset, scope: PromptScope, bound = false): PromptBlock[] {
+  const blocks = preset.blocks.filter(block => !block.runtimeKey || scope !== 'general' && ruleAppliesToTask(block.runtimeKey, scope) && (!bound || block.taskRule));
+  if (scope === 'general') return blocks;
+  const keys = new Set(blocks.map(block => block.runtimeKey));
   const ids = new Set(preset.blocks.map(block => block.id));
-  const extra = runtimeKeys.filter(key => !keys.has(key) && (scope === 'general' ? runtimeRules[key].scope !== 'retired' : ruleAppliesToTask(key, scope))).map(key => {
+  const savedIds = new Map(preset.blocks.map(block => [block.runtimeKey, block.id]));
+  const extra = runtimeKeys.filter(key => !keys.has(key) && ruleAppliesToTask(key, scope)).map(key => {
     const { name, role, content } = runtimeRules[key];
     let id: string = 'runtime-' + key;
     while (ids.has(id)) id += '-';
-    return { id, name, role, enabled: true, content, runtimeKey: key };
+    return { id: savedIds.get(key) ?? id, name, role, enabled: true, content, runtimeKey: key, taskRule: true as const };
   });
-  return [...preset.blocks, ...extra];
+  return [...blocks, ...extra];
 }
 
 /** Rebase saved conditional blocks when a form only edits ordinary blocks. */
@@ -216,22 +230,6 @@ export function retainRuntimeBlocks(ordinary: PromptBlock[], previous: PromptBlo
     }
   }
   return blocks;
-}
-
-/** Omit the unchanged default suffix. The editor can open or edit a full legacy catalog without copying the catalog of rules into it. */
-export function compactPromptLayout(blocks: PromptBlock[]): PromptBlock[] {
-  let end = blocks.length;
-  let next = runtimeKeys.length;
-  while (end) {
-    const block = blocks[end - 1], key = block.runtimeKey;
-    if (!key || !block.enabled || block.id !== 'runtime-' + key || block.name !== runtimeRules[key].name ||
-      block.content !== runtimeRules[key].content || block.role !== runtimeRules[key].role || block.modes?.length || block.tasks?.length || block.taskPosition !== undefined) break;
-    const index = runtimeKeys.indexOf(key);
-    if (index >= next) break;
-    next = index;
-    end--;
-  }
-  return blocks.slice(0, end);
 }
 
 export function renderRule(template: string, values: Values, flags: Record<string, boolean> = {}) {

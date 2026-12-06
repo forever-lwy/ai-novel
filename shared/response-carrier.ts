@@ -19,26 +19,28 @@ export function responseCarrierTool(carrier: ResponseCarrier, description = '', 
 /** Linux's helper separates guides from the archive. Keep the archive as text,
  * including every task/runtime rule; nothing from story materials is executed.
  */
-export function archiveCarrierMessages(request: ModelRequest): { messages: PromptMessage[]; description: string; fieldDescription: string } {
+export type PreviewMessageText = (message: PromptMessage, text: string) => string;
+export function archiveCarrierMessages(request: ModelRequest, previewText?: PreviewMessageText): { messages: PromptMessage[]; description: string; fieldDescription: string } {
   const carrier = request.responseCarrier!;
   const messages = request.messages ?? [{ role: 'system' as const, content: request.system }, { role: 'user' as const, content: request.prompt }];
   const guides: PromptMessage[] = []; const archive: string[] = []; let description = ''; let fieldDescription = '';
   for (const message of messages) {
+    const text = (value: string) => previewText?.(message, value) ?? value;
     if (message.archiveInstruction) {
-      guides.push({ role: message.role, content: message.content });
+      guides.push({ role: message.role, content: text(message.content) });
       if (message.archiveInstruction === 'request') continue;
-      if (message.archiveInstruction === 'jsonDelivery') fieldDescription = message.content;
+      if (message.archiveInstruction === 'jsonDelivery') fieldDescription = text(message.content);
     }
     // Only bundled guide blocks have this exact leading marker. A quoted marker
     // inside user materials cannot remove or reinterpret the rest of a message.
     if (message.carrierPart) {
       const content = message.content.replaceAll('%TOOL_NAME%', carrier.name).replaceAll('dispatch_stream_payload_34d98628087f3798', carrier.name);
-      if (message.carrierPart === 'description') description += content.replace(/^【ToolCall引导】工具说明/, '');
-      else if (message.carrierPart === 'field') fieldDescription += content.replace(/^【ToolCall引导】字段说明/, '');
-      else if (message.carrierPart === 'guide') guides.push({ role: message.role, content: content.replace(/^【ToolCall引导】/, '').trim() });
+      if (message.carrierPart === 'description') description += text(content.replace(/^【ToolCall引导】工具说明/, ''));
+      else if (message.carrierPart === 'field') fieldDescription += text(content.replace(/^【ToolCall引导】字段说明/, ''));
+      else if (message.carrierPart === 'guide') guides.push({ role: message.role, content: text(content.replace(/^【ToolCall引导】/, '').trim()) });
       continue;
     }
-    archive.push(`[${message.role}]\n${message.content}`);
+    archive.push(`[${message.role}]\n${text(message.content)}`);
   }
   if (!request.compiledInstructions) {
     const structured = messages.some(message => message.role === 'system' && message.content === carrierInstruction(carrier, true));

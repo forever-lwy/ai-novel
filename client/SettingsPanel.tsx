@@ -407,7 +407,7 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
     <section data-settings-section="prompts" hidden={section !== 'prompts'} aria-label="提示词编排设置">
       <div className="settings-section-heading"><h2>提示词编排</h2><p>{sections[2].description}</p></div>
       {inheritance('promptTemplates', '提示词编排')}
-      <fieldset key={`prompts-${!!overrides.promptTemplates}`} className="settings-section-fields" disabled={busy || !!projectId && !overrides.promptTemplates}><PromptTemplatesPanel embedded projectScope={!!projectId} settings={settings} disabled={busy || !!projectId && !overrides.promptTemplates} onChange={value => { setMessage(''); setSettings(value); }} /></fieldset>
+      <fieldset key={`prompts-${!!overrides.promptTemplates}`} className="settings-section-fields" disabled={busy || !!projectId && !overrides.promptTemplates}><PromptTemplatesPanel embedded projectScope={!!projectId} inherited={!!projectId && !overrides.promptTemplates} settings={settings} disabled={busy || !!projectId && !overrides.promptTemplates} onChange={value => { setMessage(''); setSettings(value); }} /></fieldset>
     </section>
     <section data-settings-section="images" hidden={section !== 'images'} aria-label="生图与自动插画设置">
       <div className="settings-section-heading"><h2>生图与自动插画</h2><p>{sections[3].description}</p></div>

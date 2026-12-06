@@ -12,7 +12,9 @@ const collectionFileSchema = z.object({ format: z.literal('ai-novel-prompt-templ
 
 export function clonePromptPreset(preset: PromptPreset, name = preset.name): PromptPreset {
   const copy = structuredClone(preset);
-  return { ...copy, id: crypto.randomUUID(), name, blocks: copy.blocks.map(block => ({ ...block, id: crypto.randomUUID() })) };
+  const ids = new Map(copy.blocks.map(block => [block.id, crypto.randomUUID()]));
+  return { ...copy, id: crypto.randomUUID(), name, blocks: copy.blocks.map(block => ({ ...block, id: ids.get(block.id)! })),
+    ...(copy.taskOrder ? { taskOrder: copy.taskOrder.map(key => key.startsWith('block:') ? 'block:' + ids.get(key.slice(6)) : key) } : {}) };
 }
 
 export function exportPromptPreset(templates: PromptTemplateSettings, task: PromptScope, id?: string) {

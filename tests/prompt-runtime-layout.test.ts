@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { activePromptPreset, compileTaskPrompt, defaultPromptTemplates, imageDeliveryPrompts, validatePromptTemplates } from '../shared/prompt-templates.js';
-import { compactPromptLayout, promptLayout, runtimeRules, type RuntimePromptKey } from '../shared/prompt-runtime.js';
+import { promptLayout, runtimeRules, type RuntimePromptKey } from '../shared/prompt-runtime.js';
 import { exportPromptPreset, preparePromptImport } from '../shared/prompt-transfer.js';
 import { buildRequestSnapshot, structuredRequest } from '../server/providers.js';
 import type { PromptBlock, ProviderProtocol } from '../shared/types.js';
@@ -58,11 +58,8 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
 it('preserves order, edits and disabled rules through imports and an older settings form', () => {
   const templates = defaultPromptTemplates(), general = activePromptPreset(templates, 'general');
   const legacy = structuredClone(templates);
-  const layout = promptLayout(general, 'general');
-  expect(compactPromptLayout(layout)).toEqual(general.blocks);
-  const index = layout.findIndex(block => block.runtimeKey === 'boundary');
-  const [boundary] = layout.splice(index, 1); boundary.enabled = false; layout.unshift(boundary);
-  general.blocks = compactPromptLayout(layout);
+  general.blocks.unshift(rule('boundary', { enabled: false }));
+  expect(promptLayout(general, 'general')).not.toContainEqual(expect.objectContaining({ runtimeKey: 'boundary' }));
   const { chapterRule: _p, ...presets } = legacy.presets, { chapterRule: _s, ...selected } = legacy.selected;
   expect(validatePromptTemplates({ ...legacy, presets, selected }, templates).general).toEqual(templates.general);
   const imported = preparePromptImport(JSON.stringify(exportPromptPreset(templates, 'writing')), defaultPromptTemplates());

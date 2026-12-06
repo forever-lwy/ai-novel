@@ -10,7 +10,7 @@ import { renderRule, runtimeRules, STRUCTURED_OUTPUT_INSTRUCTION, TOOL_JSON_INST
 import { EXTRACTION_SUBMISSION_NAME, EXTRACTION_TOOL_INSTRUCTION } from '../shared/extraction-output.js';
 import { partialWritingProse, unpackWritingResponse, writingResponseTool, WRITING_RESPONSE_NAME } from '../shared/writing-output.js';
 import { cleanDramatronText, createDramatronTextFilter } from '../shared/dramatron-output.js';
-import { archiveCarrierMessages, carrierInstruction, responseCarrierTool, unpackResponseCarrier } from '../shared/response-carrier.js';
+import { archiveCarrierMessages, carrierInstruction, responseCarrierTool, unpackResponseCarrier, type PreviewMessageText } from '../shared/response-carrier.js';
 import { parseToolArguments } from '../shared/tool-arguments.js';
 import { rebornMessages } from '../shared/reborn-messages.js';
 export { validateProviderOptions } from './provider-options.js';
@@ -195,7 +195,8 @@ function outputIncomplete(protocol: ProviderConfig['protocol'], data: JsonObject
     : data.stop_reason === 'max_tokens';
 }
 
-function requestBody(config: ProviderConfig, request: ModelRequest) {
+interface PreviewText { message: PreviewMessageText; budget: (text: string) => string }
+function requestBody(config: ProviderConfig, request: ModelRequest, preview?: PreviewText) {
   const tokens = request.maxOutputTokens ?? config.maxOutputTokens;
   validateProviderOptions(config, tokens);
   if (!config.model.trim()) throw new Error('请先填写模型名称。');
@@ -210,16 +211,17 @@ function requestBody(config: ProviderConfig, request: ModelRequest) {
   const submission = output?.mode === 'tool' ? output : undefined;
   const schema = output?.mode === 'json_schema' ? output.schema : undefined;
   const carrier = writingTool ? request.responseCarrier : undefined;
-  const archive = carrier?.archive ? archiveCarrierMessages(request) : undefined;
+  const archive = carrier?.archive ? archiveCarrierMessages(request, preview?.message) : undefined;
   const writingSubmission = writingTool && !carrier ? writingResponseTool(request.tools ?? []) : undefined;
   const forced = submission ?? writingSubmission;
   const tools = submission ? [{ name: submission.name, description: submission.description, parameters: submission.schema }] : writingSubmission ? [writingSubmission] : [...(request.tools ?? []), ...(carrier ? [responseCarrierTool(carrier, archive?.description, archive?.fieldDescription)] : [])];
   if (carrier && (request.tools ?? []).some(tool => tool.name === carrier.name)) throw new Error('结果工具名称与实际工具重复。');
   const sourceMessages = request.messages?.length ? request.messages : undefined;
   const prefixLength = request.presetMessageCount ?? sourceMessages?.length ?? 0;
-  const messages = (archive?.messages ?? (request.messageTransform === 'reborn' && sourceMessages
-    ? [...rebornMessages(sourceMessages.slice(0, prefixLength)), ...sourceMessages.slice(prefixLength)]
-    : sourceMessages))?.map(({ role, content }) => ({ role, content }));
+  const plain = (message: NonNullable<ModelRequest['messages']>[number]) => ({ role: message.role, content: preview?.message(message, message.content) ?? message.content });
+  const messages = archive?.messages ?? (request.messageTransform === 'reborn' && sourceMessages
+    ? [...rebornMessages(sourceMessages.slice(0, prefixLength), preview?.message), ...sourceMessages.slice(prefixLength).map(plain)]
+    : sourceMessages?.map(plain));
   const system = messages ? messages.filter(message => message.role === 'system').map(message => message.content).join('\n\n') : request.system;
   if (stream) headers.Accept = 'text/event-stream';
   switch (config.protocol) {
@@ -336,8 +338,8 @@ function requestSnapshot(config: ProviderConfig, wire: ReturnType<typeof request
 }
 
 /** Build a redacted, non-billable preview using exactly the same wire mapping. */
-export function buildRequestSnapshot(config: ProviderConfig, request: ModelRequest): ModelRequestSnapshot {
-  return requestSnapshot(config, continuationWire(config, request));
+export function buildRequestSnapshot(config: ProviderConfig, request: ModelRequest, preview?: PreviewText): ModelRequestSnapshot {
+  return requestSnapshot(config, continuationWire(config, request, preview));
 }
 
 async function readBody(response: Response, config: ProviderConfig, onTextDelta?: (text: string) => void, onActivity?: (event: ModelActivityEvent) => void, onContent?: () => void, writingTool: boolean | { name: string; field: string } = false): Promise<{ raw: string; bytes: number; incomplete: boolean; error?: 'limit' | 'read' }> {
@@ -622,11 +624,11 @@ export function estimateModelRequestInputTokens(config: ProviderConfig, request:
   return estimateTokens(JSON.stringify(continuationWire(config, request).body));
 }
 
-function continuationWire(config: ProviderConfig, request: ModelRequest): ReturnType<typeof requestBody> {
+function continuationWire(config: ProviderConfig, request: ModelRequest, preview?: PreviewText): ReturnType<typeof requestBody> {
   const state = request.continuation;
   const turn = state ? state.turnPrompts : request.turnPrompts;
   if (state && (state.protocol !== config.protocol || state.model !== config.model)) throw new Error('等待选择的模型协议或型号已改变，请恢复原模型设置后继续。');
-  const wire = requestBody(config, request);
+  const wire = requestBody(config, request, preview);
   if (state) {
     if (!object(state.body) || typeof state.text !== 'string' || !Number.isSafeInteger(state.round) || state.round < 1 || state.round > MAX_TOOL_ROUNDS || !Number.isSafeInteger(state.callCount) || state.callCount < 0 || state.callCount > MAX_TOOL_ROUNDS * 4 || ![state.inputTokens, state.outputTokens].every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('保存的模型续接记录不完整，无法继续本次选择。');
     if (state.pending && (!object(state.pending.data) || !Array.isArray(state.pending.calls) || !Array.isArray(state.pending.results) || !Number.isSafeInteger(state.pending.nextIndex) || state.pending.nextIndex < 0 || state.pending.nextIndex > state.pending.calls.length || state.pending.results.length !== state.pending.nextIndex)) throw new Error('保存的工具续接记录不完整，无法继续本次选择。');
@@ -637,7 +639,7 @@ function continuationWire(config: ProviderConfig, request: ModelRequest): Return
   for (const key of turn?.order ?? ['recovered', 'resume', 'budget']) {
     if (key === 'recovered' && request.recoveredToolResults?.length) appendUserText(config.protocol, wire.body, renderRule(turn?.recovered ?? runtimeRules.recovered.content, { returnedTools: JSON.stringify(request.recoveredToolResults) }));
     if (key === 'resume' && fragment) appendUserText(config.protocol, wire.body, renderRule(turn?.resume ?? runtimeRules.resume.content, { savedDraft: fragment }));
-    if (key === 'budget' && request.chapterBudget) updateChapterBudget(config, wire.body, request.resumeDraft ?? state?.text ?? '', request.chapterBudget.targetWords, turn?.budget);
+    if (key === 'budget' && request.chapterBudget) updateChapterBudget(config, wire.body, request.resumeDraft ?? state?.text ?? '', request.chapterBudget.targetWords, turn?.budget, preview?.budget);
   }
   return wire;
 }
@@ -708,10 +710,10 @@ function appendToolResultReview(protocol: ProviderConfig['protocol'], body: Json
 const isChapterBudgetMessage = (value: unknown): boolean => typeof value === 'string' && value.startsWith(CHAPTER_BUDGET_MESSAGE);
 
 /** Refresh only our own reminder, leaving original conversation and signatures intact. */
-function updateChapterBudget(config: ProviderConfig, body: JsonObject, text: string, targetWords: number, template?: string): void {
+function updateChapterBudget(config: ProviderConfig, body: JsonObject, text: string, targetWords: number, template?: string, previewText?: (text: string) => string): void {
   const budget = chapterBudgetInstruction(text, targetWords, template);
   if (!budget.trim()) return;
-  const instruction = CHAPTER_BUDGET_MESSAGE + budget;
+  const instruction = CHAPTER_BUDGET_MESSAGE + (previewText?.(budget) ?? budget);
   if (config.protocol === 'openai-chat') {
     body.messages = body.messages.filter((message: JsonObject) => !(message.role === 'system' && isChapterBudgetMessage(message.content)));
     body.messages.push({ role: 'system', content: instruction });

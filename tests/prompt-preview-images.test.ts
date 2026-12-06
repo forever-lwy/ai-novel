@@ -6,7 +6,7 @@ import { buildApp } from '../server/app.js';
 import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { activePromptPreset } from '../shared/prompt-templates.js';
-import { promptLayout, type PromptPreviewInput, type PromptPreviewResult } from '../shared/prompt-runtime.js';
+import { promptLayout, runtimeRules, type PromptPreviewInput, type PromptPreviewResult } from '../shared/prompt-runtime.js';
 import type { ImageSettings, ModelRequest, ProjectSettingsView } from '../shared/types.js';
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -57,11 +57,11 @@ it('previews effective project drawing settings with the same fixed parameters a
   const ctx = await context(); const project = ctx.store.createProject({ title: '项目画风验证' });
   const overrides: ImageSettings = { ...ctx.savedSettings.imageSettings!, protocol: 'gemini', model: 'gemini-3.1-flash-image', stylePrompt: '项目专用油画', size: '1024x1024', aspectRatio: '16:9', imageSize: '2K', useCharacterReferences: false };
   const promptTemplates = structuredClone(ctx.savedSettings.promptTemplates!);
-  const general = activePromptPreset(promptTemplates, 'general');
-  const rules = promptLayout(general, 'general');
-  general.blocks.unshift(
+  const architect = activePromptPreset(promptTemplates, 'architecture');
+  const rules = promptLayout(architect, 'architecture');
+  architect.blocks.unshift(
     { ...rules.find(block => block.runtimeKey === 'illustrations')!, content: '本作品只为明确出现的场景绘图。' },
-    { ...rules.find(block => block.runtimeKey === 'boundary')!, enabled: false },
+    { ...rules.find(block => block.runtimeKey === 'architectureReview')!, enabled: false },
   );
   const url = `/api/projects/${project.id}/settings`;
   const saved = await ctx.app.inject({ method: 'PUT', url, cookies: ctx.cookies, payload: { revision: '0', overrides: { imageSettings: overrides, promptTemplates } } });
@@ -69,8 +69,10 @@ it('previews effective project drawing settings with the same fixed parameters a
   const view = saved.json<ProjectSettingsView>();
   const beforeGlobal = ctx.settings.meta('settings'); const beforeProject = (await ctx.app.inject({ url, cookies: ctx.cookies })).body;
   const { result } = await ctx.preview(view.effective.imageSettings!, view.effective.promptTemplates);
-  expect(result.messages[0].content).toBe('本作品只为明确出现的场景绘图。');
-  expect(result.body).not.toContain('# 资料边界与查询');
+  const customIndex = result.messages.findIndex(message => message.content === '本作品只为明确出现的场景绘图。');
+  expect(customIndex).toBeGreaterThanOrEqual(0);
+  expect(result.sources.origins[result.sources.messages[customIndex][0].origin]).toMatchObject({ scope: 'architecture', presetId: architect.id, name: '自动插画规则' });
+  expect(result.body).not.toContain(runtimeRules.architectureReview.content);
   const drawing = result.runtimeBlocks.find(block => block.name === '本次绘图设置')!.content;
   expect(drawing).toContain('画风：项目专用油画'); expect(drawing).toContain('画幅比例 aspectRatio：固定为 16:9');
   expect(drawing).toContain('分辨率 imageSize：固定为 2K'); expect(drawing).toContain('人物参考图：关闭');
@@ -87,8 +89,8 @@ it('previews effective project drawing settings with the same fixed parameters a
   const job = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: ctx.store.getBranch(project.mainBranchId).revisionId, mode: 'original', title: '城门', instruction: '继续创作' });
   await vi.waitFor(() => expect(engine.listJobs(project.id).find(value => value.id === job.id)?.status).toBe('completed'));
   expect(requests).toHaveLength(1);
-  expect(requests[0].messages?.[0]).toEqual(result.messages[0]);
-  expect(requests[0].system).not.toContain('# 资料边界与查询');
+  expect(requests[0].messages?.[customIndex]).toEqual(result.messages[customIndex]);
+  expect(requests[0].system).not.toContain(runtimeRules.architectureReview.content);
   expect(requests[0].messages?.some(message => message.content.includes(drawing))).toBe(true);
   expect(requests[0].tools?.some(tool => tool.name === 'generate_scene_cg')).toBe(true);
   expect(JSON.stringify(requests[0].tools)).not.toContain('项目专用油画');

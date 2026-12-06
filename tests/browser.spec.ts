@@ -2490,10 +2490,10 @@ test('任务提示词支持编辑编排、变量预览、独立导入导出和�
   } finally { await page.request.put('/api/settings', { data: previous }); }
 });
 
-test('通用预设可移动资料边界并编辑实际生图指导，手机刷新保留选择', async ({ page }) => {
+test('通用框架分别放置任务插槽，任务页编辑规则，预览逐段显示来源', async ({ page }) => {
   const previous = await (await page.request.get('/api/settings')).json();
   const templates = defaultPromptTemplates();
-  templates.general!.selected = templates.general!.presets[1].id; // writing v5 explicitly uses v3
+  templates.general!.selected = templates.general!.presets[1].id;
   try {
     expect((await page.request.put('/api/settings', { data: { ...previous, promptTemplates: templates } })).ok()).toBeTruthy();
     const open = async () => {
@@ -2501,42 +2501,44 @@ test('通用预设可移动资料边界并编辑实际生图指导，手机刷�
       await page.getByTestId('settings-page').getByRole('button', { name: '提示词编排', exact: true }).click();
     };
     await open();
-    const panel = page.getByTestId('prompt-templates-panel');
+    const panel = page.getByTestId('prompt-templates-panel'), preview = panel.getByLabel('提示词编译预览', { exact: true });
+    const tab = (name: string) => panel.getByRole('tab', { name, exact: true }).click();
     await panel.getByRole('button', { name: /编辑搭配的通用预设/ }).click();
-    const search = panel.getByLabel('查找提示词块');
+    await expect(panel.locator('[data-runtime-key]')).toHaveCount(0);
+    await panel.getByLabel('任务插槽位置').selectOption('first');
+    await expect(preview.locator('[aria-label="段落来源"]').first()).toContainText('正文写作 · 正文写作 v5');
+    await panel.getByLabel('预览搭配的任务').selectOption('architecture');
+    await expect(panel.getByLabel('任务插槽位置')).toHaveValue('default');
+    await panel.getByLabel('任务插槽位置').selectOption('after:neutral-v3-delivery');
+    await expect(preview.locator('[aria-label="段落来源"]').first()).toContainText('通用预设 · 通用综合 v3');
+    await tab('正文写作');
+    const search = panel.getByLabel('查找提示词块'), boundary = panel.locator('[data-runtime-key="boundary"]');
+    await expect(panel.locator('[data-runtime-key="illustrations"]')).toHaveCount(0);
     await search.fill('资料边界与查询');
-    const boundary = panel.locator('[data-runtime-key="boundary"]');
     await boundary.locator('summary').click();
     await boundary.getByRole('combobox', { name: /排列位置/ }).selectOption('0');
     await boundary.locator('textarea').fill('作者编辑的资料边界 {{projectTitle}}');
-    await expect(boundary.locator('textarea')).toBeVisible();
-    const preview = panel.getByLabel('提示词编译预览', { exact: true });
-    await expect(preview.locator('section').first()).toContainText('作者编辑的资料边界 雾港来信');
-    await expect(preview).not.toContainText('# 资料边界与查询');
-    await boundary.getByRole('combobox', { name: /排列位置/ }).selectOption('task-1');
-    await expect.poll(async () => {
-      const messages = await preview.locator('section').allTextContents();
-      const firstTask = messages.findIndex(text => text.includes('# 当前任务：故事正文'));
-      return firstTask >= 0 && messages[firstTask + 1]?.includes('作者编辑的资料边界');
-    }).toBe(true);
-    await boundary.getByRole('combobox', { name: /排列位置/ }).selectOption('0');
-    await panel.getByLabel('预览搭配的任务').selectOption('image');
+    await expect(preview.locator('.prompt-source-part').first()).toContainText('作者编辑的资料边界 雾港来信');
+    await expect(preview.locator('[aria-label="段落来源"]').first()).toContainText('故事资料与原作参考边界');
+    await tab('章节架构');
+    await expect(panel.locator('[data-runtime-key="illustrations"]')).toHaveCount(1);
+    await tab('生图提示词');
     await search.fill('场景生图指导');
     const scene = panel.locator('[data-runtime-key="imageScene"]');
     await scene.locator('summary').click(); await scene.locator('textarea').fill('画面只取信使拾起怀表的一刻');
-    await expect(preview).toContainText('画面只取信使拾起怀表的一刻');
-    await expect(preview).not.toContainText('作者编辑的资料边界');
+    await expect(preview.locator('.prompt-source-part').filter({ hasText: '画面只取信使拾起怀表的一刻' })).toContainText('生图提示词 · 生图提示词 v5');
     await search.fill('最终生图提示词');
     const pixels = panel.locator('[data-runtime-key="pixelPrompt"]');
     await pixels.locator('summary').click(); await pixels.locator('textarea').fill('单幅插画，{{picturePrompt}}');
     await expect(panel.getByLabel('最终生图提示词预览')).toContainText('单幅插画，信使');
+    await expect(panel.getByLabel('最终生图提示词预览').getByLabel('段落来源').first()).toContainText('最终生图提示词');
     await page.getByRole('button', { name: '保存设置', exact: true }).click();
-    await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).promptTemplates.general.presets[0].blocks[0].content).toBe('作者编辑的资料边界 {{projectTitle}}');
+    await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).promptTemplates.presets.writing[0].blocks.find((b: {runtimeKey?: string}) => b.runtimeKey === 'boundary')?.content).toBe('作者编辑的资料边界 {{projectTitle}}');
     const saved = await (await page.request.get('/api/settings')).json();
     expect(saved.promptTemplates.general.selected).toBe(templates.general!.selected);
+    expect(saved.promptTemplates.general.presets[0].blocks.every((b: { runtimeKey?: string }) => !b.runtimeKey)).toBe(true);
     await page.setViewportSize({ width: 390, height: 844 });
-    await open(); await panel.getByRole('button', { name: /编辑搭配的通用预设/ }).click();
-    await search.fill('故事资料与原作参考边界');
+    await open(); await search.fill('故事资料与原作参考边界');
     await expect(boundary.locator('textarea')).toHaveValue('作者编辑的资料边界 {{projectTitle}}');
     await boundary.getByRole('checkbox', { name: /启用提示词块/ }).uncheck();
     await expect(preview).not.toContainText('作者编辑的资料边界'); await expect(preview).not.toContainText('# 资料边界与查询');
@@ -2722,7 +2724,7 @@ test('创作任务和通用预设可用，规划入口移除，世界设定与�
     await settings.getByRole('button',{name:'提示词编排',exact:true}).click();const panel=settings.getByTestId('prompt-templates-panel');
     await expect(panel.getByRole('tab',{name:'剧情规划',exact:true})).toHaveCount(0);await expect(panel.getByRole('tab')).toHaveCount(promptScopes.length);
     await expect(panel.getByLabel('提示词块 1 内容',{exact:true})).toHaveValue(/# 当前任务：故事正文/);await expect(panel.getByLabel('提示词块 1 内容',{exact:true})).not.toHaveValue(/日式视觉小说/);
-    await panel.getByRole('tab',{name:'通用预设',exact:true}).click();await expect(panel.locator('[data-runtime-key="boundary"]')).toBeVisible();await expect(panel.locator('[data-runtime-key="illustrations"]')).toBeVisible();await expect(panel.locator('[data-block-id="dramatron-role"]')).toHaveCount(0);await expect(panel.locator('[data-block-id="material-boundary"]')).toHaveCount(0);
+    await panel.getByRole('tab',{name:'通用预设',exact:true}).click();await expect(panel.locator('[data-runtime-key]')).toHaveCount(0);await expect(panel.getByLabel('任务插槽位置')).toBeVisible();await expect(panel.locator('[data-block-id="dramatron-role"]')).toHaveCount(0);await expect(panel.locator('[data-block-id="material-boundary"]')).toHaveCount(0);
     await page.screenshot({path:testInfo.outputPath('protection-only-general-desktop.png'),animations:'disabled'});await settings.getByRole('button',{name:'返回作品',exact:true}).click();
     await createProject(page,'无规划入口验证');await tab(page,'剧情与伏笔');await expect(page.getByRole('button',{name:'让 AI 规划',exact:true})).toHaveCount(0);await expect(page.getByLabel('规划章节标题',{exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'添加章节规划',exact:true})).toHaveCount(0);
     await page.getByRole('textbox',{name:'世界观',exact:true}).fill('港城，没有魔法。');await page.getByRole('button',{name:'保存世界观与锁定设定',exact:true}).click();await expect(page.getByRole('button',{name:'保存世界观与锁定设定',exact:true})).toBeDisabled();

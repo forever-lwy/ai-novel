@@ -1,21 +1,23 @@
 import type { PromptMessage } from './types.js';
+import type { PreviewMessageText } from './response-carrier.js';
 
 /** Reborn 2.3's enabled SPreset postprocessor runs independently of ChatSquash.
  * Reimplement its active text path, without eval, remote scripts or nontext parts.
  * Role markers are interpreted only in preset source, never in inserted materials.
  * The embedded dialogue deliberately uses the original open pseudo-JSON strings.
  */
-export function rebornMessages(input: PromptMessage[]): PromptMessage[] {
+export function rebornMessages(input: PromptMessage[], previewText?: PreviewMessageText): PromptMessage[] {
   const expanded: PromptMessage[] = [];
   for (const message of input) {
-    if (!message.tavernDialogue) { expanded.push({ role: message.role, content: message.content }); continue; }
+    const render = (content: string) => previewText?.(message, content) ?? content;
+    if (!message.tavernDialogue) { expanded.push({ role: message.role, content: render(message.content) }); continue; }
     const text = message.content.replace(/\|用户：(.*?)\|/, '');
     const pattern = /\|(用户|小猫之神)\|/g; let cursor = 0; let role = message.role;
     for (const match of text.matchAll(pattern)) {
-      const segment = text.slice(cursor, match.index).trim(); if (segment) expanded.push({ role, content: segment });
+      const segment = text.slice(cursor, match.index).trim(); if (segment) expanded.push({ role, content: render(segment) });
       role = match[1] === '用户' ? 'user' : 'assistant'; cursor = match.index! + match[0].length;
     }
-    const tail = text.slice(cursor).trim(); if (tail) expanded.push({ role, content: tail });
+    const tail = text.slice(cursor).trim(); if (tail) expanded.push({ role, content: render(tail) });
   }
   const merged: PromptMessage[] = [];
   for (const message of expanded) {

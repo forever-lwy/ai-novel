@@ -99,9 +99,9 @@ describe('image prompt model and parameter selection', () => {
     servers.push(server); await listenLocalServer(server);
     const saved = settings(); saved.providers[0].baseUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1`;
     saved.promptTemplates = defaultPromptTemplates();
-    const general = saved.promptTemplates.general!.presets[0];
-    const guidance = promptLayout(general, 'general').find(block => block.runtimeKey === 'imageScene')!;
-    general.blocks.unshift({ ...guidance, content: '自定场景指导：使用庭院中的自然光。' });
+    const image = saved.promptTemplates.presets.image[0];
+    const guidance = promptLayout(image, 'image').find(block => block.runtimeKey === 'imageScene')!;
+    image.blocks.unshift({ ...guidance, content: '自定场景指导：使用庭院中的自然光。' });
     const actual = await vi.importActual<typeof import('../server/providers.js')>('../server/providers.js');
     textModel.generateStructured.mockImplementation(actual.generateStructured);
     const data = input({ storyContext: '前章全文：林月来到庭院。\n本章后文：程川收起信件。', referenceSelection: 'manual', references: [{ imageId: 'chosen-portrait', entityId: 'moon', label: '作者指定立绘' }] });
@@ -109,7 +109,7 @@ describe('image prompt model and parameter selection', () => {
     const result = await optimizeImagePrompt(saved, data);
     expect(result).toMatchObject({ referenceEntityIds: [], parameters: { size: '1024x1024' } });
     expect(bodies).toHaveLength(1);
-    expect(bodies[0].messages[0]).toEqual({ role: 'system', content: '自定场景指导：使用庭院中的自然光。' });
+    expect(bodies[0].messages).toContainEqual({ role: 'system', content: '自定场景指导：使用庭院中的自然光。' });
     expect(JSON.stringify(bodies[0])).not.toContain(guidance.content);
     const content = bodies[0].messages.filter((message: { role: string }) => message.role === 'user').map((message: { content: string }) => message.content).join('\n');
     for (const value of ['# 本次画面资料', data.material, data.storyContext, '参考图选择方式：manual', '图片标识：chosen-portrait', '人物参考图上限：0', '不增删或替换', '1024x1024', '衣服保持银蓝配色。']) expect(content).toContain(value);
@@ -186,9 +186,9 @@ describe('persisted prompt and image generation phases', () => {
     const generator = vi.fn<ImageGenerator>(async () => ({ bytes: png, mimeType: 'image/png' }));
     const ctx = harness(generator);
     ctx.saved.promptTemplates = defaultPromptTemplates();
-    const general = ctx.saved.promptTemplates.general!.presets[0];
-    const original = promptLayout(general, 'general').find(block => block.runtimeKey === 'pixelPrompt')!;
-    general.blocks.push({ ...original, content: '铅笔速写 · {{picturePrompt}}' });
+    const image = ctx.saved.promptTemplates.presets.image[0];
+    const original = promptLayout(image, 'image').find(block => block.runtimeKey === 'pixelPrompt')!;
+    image.blocks.push({ ...original, content: '铅笔速写 · {{picturePrompt}}' });
     const queued = ctx.service.generate(ctx.branchId, { baseRevisionId: ctx.base(), kind: 'portrait', entityId: 'moon' });
     await until(() => ctx.store.images.get(queued.image.id)?.status === 'completed');
     const prompt = generator.mock.calls[0][2];
