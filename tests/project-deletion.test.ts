@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../server/app.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import type { ExtractionResult, Job, ModelRequest, PlanningResult, Settings } from '../shared/types.js';
@@ -68,7 +69,7 @@ function engineFor(store: Store, models: TextModels = {
   generateText: async () => ({ text: '模拟正文', inputTokens: 10, outputTokens: 10 }),
   generateStructured: async (_provider, _request, validate) => ({ value: validate(plan()), inputTokens: 10, outputTokens: 10 }),
 }) {
-  const engine = new StoryEngine(store, settings, models);
+  const engine = new StoryEngine(store, settings, withArchitecture(models));
   engines.push(engine);
   return engine;
 }

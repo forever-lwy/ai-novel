@@ -26,17 +26,19 @@ afterEach(async () => { releases.splice(0).forEach(release => release()); for (c
 function harness(options: { failPlacement?: boolean; failExtraction?: boolean; unmatched?: boolean; autoTitle?: boolean } = {}) {
   const store = new Store(mkdtempSync(join(tmpdir(), 'novel-placement-')));
   const project = store.createProject({ title: '独立插画定位' }); const branch = project.mainBranchId;
-  const settings: Settings = { providers: [{ id: 'local', name: '模拟', protocol: 'openai-chat', baseUrl: 'http://mock.invalid', model: 'writer', maxOutputTokens: 1024, contextTokens: 64000 }], writingProviderId: 'local', extractionProviderId: 'local', extractionModel: 'extractor', imageSettings: { ...defaultImageSettings(), providerId: 'local', model: 'picture', autoCG: true, autoPortrait: false } };
+  const settings: Settings = { providers: [{ id: 'local', name: '模拟', protocol: 'openai-chat', baseUrl: 'http://mock.invalid', model: 'writer', maxOutputTokens: 1024, contextTokens: 64000 }], writingProviderId: 'local', extractionProviderId: 'local', extractionModel: 'extractor', imagePlacementProviderId: 'local', imagePlacementModel: 'matcher', imageSettings: { ...defaultImageSettings(), providerId: 'local', model: 'picture', autoCG: true, autoPortrait: false } };
   const extractionGate = gate(); const placementGate = gate(); const requests: { model?: string; request: ModelRequest }[] = [];
   const generator = vi.fn(async () => ({ bytes: png, mimeType: 'image/png' as const }));
   const images = new ImageService(store, () => settings, generator);
   const models: TextModels = {
     generateText: vi.fn(async (_provider, request) => {
-      // CG may be requested before any prose delta exists.
-      await request.tools!.find(tool => tool.name === 'generate_scene_cg')!.execute({ prompt: '城门下的林舟俯身拾起钥匙，雨夜，侧面中景。', sceneDescription: '林舟在城门下的雨中捡起钥匙', referenceNames: [] });
       request.onTextDelta?.(prose); return { text: prose, inputTokens: 2, outputTokens: 3 };
     }),
     generateStructured: vi.fn(async (provider, request, validate) => {
+      if (request.finalTurnOnly) {
+      await request.tools!.find(tool => tool.name === 'generate_scene_cg')!.execute({ prompt: '城门下的林舟俯身拾起钥匙，雨夜，侧面中景。', sceneDescription: '林舟在城门下的雨中捡起钥匙', referenceNames: [] });
+        return { value: validate({ outline: '本轮场景安排', chapterKeys: [] }), inputTokens: 2, outputTokens: 1 };
+      }
       requests.push({ model: provider.model, request });
       if (request.system.includes('独立的插画定位任务')) {
         await wait(placementGate.promise, request.signal); if (options.failPlacement) throw new Error('定位服务失败');
@@ -75,7 +77,7 @@ it('starts CG without prose quotes, binds the same pixels to the chapter and mat
   expect(ctx.extract()?.status).toBe('running');
   expect(ctx.store.images.get(image.id)).toMatchObject({ placementStatus: 'matched', sourceText: '他在雨中捡起一把钥匙。', selection: { start: prose.indexOf('他'), end: prose.length } });
   expect(ctx.store.getBranch(ctx.branch).revisionId).toBe(revision);
-  expect(ctx.requests.find(call => call.request.system.includes('独立的插画定位任务'))?.model).toBe('extractor');
+  expect(ctx.requests.find(call => call.request.system.includes('独立的插画定位任务'))?.model).toBe('matcher');
   ctx.extractionGate.resolve(); await until(() => ctx.extract()?.status === 'failed');
   expect(ctx.store.images.get(image.id)).toMatchObject({ status: 'completed', bindingStatus: 'bound', placementStatus: 'matched' });
   expect(ctx.generator).toHaveBeenCalledTimes(1); expect(ctx.models.generateText).toHaveBeenCalledTimes(1);

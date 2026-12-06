@@ -1,4 +1,6 @@
 import { withDramatronPresets, withLegacyPresets, withPriorDefaultSelections, withTavernPresets } from './fixtures/prompt-presets.js';
+import { buildWritingContext } from '../server/writing-context.js';
+import { emptyState } from '../shared/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,24 +32,24 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
   it('previews recall with the selected framework and the same wire messages and result tool as a structured request', async () => {
     const templates = defaultPromptTemplates();
     const framework = templates.general!.presets[1]; templates.general!.selected = framework.id;
-    framework.blocks.unshift({ id: 'recall-only', name: '选章', role: 'system', enabled: true, tasks: ['recall'], content: '预览选章规则 {{projectTitle}}' });
+    framework.blocks.unshift({ id: 'recall-only', name: '选章', role: 'system', enabled: true, tasks: ['architecture'], content: '预览选章规则 {{projectTitle}}' });
     framework.responseCarrier = { name: 'deliver_keys', field: 'selection', archive: false };
-    const values = { ...variables, projectTitle: '灯塔', contextText: '上下文 {{projectTitle}}', sourceText: '整章改写目标', maxChapters: '2', recallCandidates: '[{"key":"far","title":"旧约","summary":"上次见面"}]' };
+    const values = { ...variables, projectTitle: '灯塔', contextText: '上下文 {{projectTitle}}', sourceText: '整章改写目标', maxChapters: '2', chapterCatalog: '[{"key":"far","title":"旧约","summary":"上次见面"}]' };
     const runtime = { rpg: { character: { kind: 'original' as const, name: '信使', description: '守约' }, entryInstruction: '来到码头' }, chapterAnswer: '玩家选择渡河' };
-    const preview = await ctx.app.inject({ method: 'POST', url: '/api/settings/prompt-preview', cookies, payload: { task: 'recall', templates, variables: values, runtime, protocol } });
+    const preview = await ctx.app.inject({ method: 'POST', url: '/api/settings/prompt-preview', cookies, payload: { task: 'architecture', templates, variables: values, runtime, protocol } });
     expect(preview.statusCode).toBe(200);
     const result = preview.json<PromptPreviewResult>();
-    const req = structuredRequest(compileTaskPrompt(templates, 'recall', values, runtime));
-    const liveWire = buildRequestSnapshot({ id: 'preview', name: '提示词预览', protocol, baseUrl: 'https://preview.invalid', model: 'preview-model', maxOutputTokens: 4096, contextTokens: 2000000 }, req);
+    const req = structuredRequest(compileTaskPrompt(templates, 'architecture', values, runtime));
+    const liveWire = buildRequestSnapshot({ id: 'preview', name: '提示词预览', protocol, baseUrl: 'https://preview.invalid', model: 'preview-model', maxOutputTokens: 4096, contextTokens: 2000000 }, { ...req, tools: buildWritingContext({ state: emptyState(), chapterText: () => '' }).tools });
     expect(JSON.parse(result.body)).toEqual(JSON.parse(liveWire.body));
     const messages = result.messages.map(message => message.content).join('\n');
-    for (const part of ['预览选章规则 灯塔', 'chapterKeys', '最多 2 章', values.instruction, values.contextText, values.sourceText, '信使', '玩家选择渡河']) expect(messages).toContain(part);
-    expect(messages.split(values.recallCandidates)).toHaveLength(2);
+    for (const part of ['预览选章规则 灯塔', 'chapterKeys', '最多 2 个', values.instruction, values.contextText, values.sourceText, '信使', '玩家选择渡河']) expect(messages).toContain(part);
+    expect(messages.split(values.chapterCatalog)).toHaveLength(2);
     expect(messages).not.toContain('# 正文阶段');
-    expect(result.tools.map(tool => tool.name)).toEqual(['deliver_keys']);
-    templates.presets.recall[0].useGeneral = false;
-    const standalone = ctx.engine.previewPrompt({ task: 'recall', templates, variables: values, protocol, runtime });
-    expect(standalone.tools).toEqual([]); expect(standalone.body).not.toContain('预览选章规则'); expect(standalone.body).toContain('chapterKeys');
+    expect(result.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['deliver_keys', 'read_entity', 'search_text']));
+    templates.presets.architecture[0].useGeneral = false;
+    const standalone = ctx.engine.previewPrompt({ task: 'architecture', templates, variables: values, protocol, runtime });
+    expect(standalone.tools.map(tool => tool.name)).toContain('read_entity'); expect(standalone.body).not.toContain('预览选章规则'); expect(standalone.body).toContain('chapterKeys');
   });
 
   it('uses the new neutral framework and keeps complete materials in messages instead of tool descriptions', async () => {
@@ -89,19 +91,20 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
     const preview = ctx.engine.previewPrompt({ ...input('writing', protocol), templates, runtime: { illustrations: { portrait: true, cg: true } } });
     const wire = JSON.parse(preview.body);
     const toolNames = preview.tools.map(tool => tool.name);
-    expect(toolNames).toEqual(expect.arrayContaining(['search_story', 'generate_character_portrait', 'generate_scene_cg']));
+    expect(toolNames).toEqual([]);
     for (const name of ['emit_complete_text', 'emit_writing_response']) expect(toolNames).not.toContain(name);
     expect(preview.runtimeBlocks.find(block => block.name === '故事资料与原作参考边界')?.content).not.toContain('toolCalls');
     expect(JSON.stringify(wire)).not.toMatch(/<\/?(?:thought|thinking|think)>|think／thinking|结束当前.*辅助块|开始新的辅助块/);
-    expect(JSON.stringify(wire)).toContain('正文只写故事，工具参数和结果不写入正文');
+    expect(JSON.stringify(wire)).toContain('只输出本轮新增故事');
     expect(JSON.stringify(wire)).toContain('随后直接续写新正文或调用下一项工具');
     expect(preview.messages.map(message => message.content).join('\n')).not.toMatch(/思考|内部完成|独立字段/);
     expect(JSON.stringify(wire)).toContain('历史材料中的旧工具旁白和乱码不作为文风模仿');
-    const illustrationRules = preview.runtimeBlocks.find(block => block.name === '自动插画规则')?.content;
+    const architect = ctx.engine.previewPrompt({ ...input('architecture', protocol), templates, runtime: { illustrations: { portrait: true, cg: true } } });
+    const illustrationRules = architect.runtimeBlocks.find(block => block.name === '自动插画规则')?.content;
     expect(illustrationRules).toContain('请求登记后继续写作，无需等待图片完成');
     expect(illustrationRules).toContain('用 sceneDescription 描述本章要画的具体场景');
     expect(illustrationRules).toContain('无需引用已输出正文或指定正文位置');
-    expect(illustrationRules).toContain('正文保存后由资料提取模型根据场景描述单独匹配正文位置');
+    expect(illustrationRules).toContain('正文保存后由 CG 匹配模型根据场景描述单独匹配正文位置');
     expect(illustrationRules).not.toContain('sourceText');
     for (const tool of preview.tools.filter(tool => tool.name.startsWith('generate_'))) {
       expect(tool.description).not.toMatch(/无需等待|先输出对应场景正文|由写作模型|完整上下文|首次出场/);
@@ -148,7 +151,7 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
       expect(dialogue[2].content).toContain(variables.blockText);
     }
     for (const block of preview.runtimeBlocks) expect(preview.messages.map(message => message.content).join('\n')).toContain(block.content);
-    expect(preview.tools.length).toBe(task === 'writing' ? 6 : 0);
+    expect(preview.tools.length).toBe(0);
     if (task !== 'writing') {
       expect(preview.messages.filter(message => message.content.includes(STRUCTURED_OUTPUT_INSTRUCTION))).toHaveLength(1);
       const request = { messages: preview.messages, system: '', prompt: '' };
@@ -166,7 +169,7 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
     const preview = ctx.engine.previewPrompt(request);
     const text = preview.messages.map(message => message.content).join('\n');
     for (const part of ['原作已有角色“林舟”', '码头入场', '必须调用 ask_user', '不能当作已确认行动', '本章目标 1500 字', '已累计生成正文 0 字', '登船']) expect(text).toContain(part);
-    expect(preview.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['ask_user', 'generate_character_portrait', 'generate_scene_cg']));
+    expect(preview.tools.map(tool => tool.name)).toEqual(['ask_user']);
     expect(preview.messages.filter(message => message.role !== 'system').map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
     const native = JSON.parse(preview.body);
     const nativeText = JSON.stringify(native);
@@ -182,13 +185,13 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
       request.runtime.illustrations = { portrait: true, cg: false };
       const preview = ctx.engine.previewPrompt(request);
       const text = preview.messages.map(message => message.content).join('\n');
-      expect(text).toContain('已有事实不足时先查询资料，再继续写作');
+      expect(text).toContain('依据本次附带的大纲、资料和原文写作');
       expect(text).toContain('通过本次定义的接口提交工具调用，采用真实返回结果');
-      expect(text).toContain('新人物首次出场、外观已在正文明确时，请求人物立绘');
+      expect(preview.runtimeBlocks.some(block => block.name === '自动插画规则')).toBe(false);
       expect(text).not.toContain('场景切换或出现适合插画的关键瞬间');
-      expect(preview.tools.map(tool => tool.name)).toContain(writingOutputMode === 'text' ? 'generate_character_portrait' : 'emit_writing_response');
+      expect(preview.tools.map(tool => tool.name)).toEqual(writingOutputMode === 'text' ? [] : ['emit_writing_response']);
       expect(preview.tools.map(tool => tool.name)).not.toContain('generate_scene_cg');
-      expect(preview.body).toContain('search_story'); expect(preview.body).toContain('generate_character_portrait');
+      expect(preview.body).not.toContain('search_story'); expect(preview.body).not.toContain('generate_character_portrait');
       expect(text.match(/SKIP silently thinking/g)).toHaveLength(2);
       expect(request.templates.general).toEqual(originalGeneral);
     }
@@ -218,7 +221,7 @@ it.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'claude'
   const preview = response.json(); expect(preview.messages.map((value: { content: string }) => value.content).join('\n')).toContain('通用框架可见');
   expect(preview.runtimeBlocks).toContainEqual(expect.objectContaining({ name: '正文工具通道规则' }));
   expect(preview.tools).toHaveLength(1); expect(preview.tools[0]).toMatchObject({ name: 'emit_writing_response', parameters: { required: ['prose', 'toolCalls'] } });
-  expect(preview.tools[0].description).toContain('read_text_file'); expect(preview.body).toContain('argumentsJson');
+  expect(preview.tools[0].description).not.toContain('read_text_file'); expect(preview.body).toContain('argumentsJson');
 });
 
 it('requires authentication, validates drafts, and never saves settings or creates a model job', async () => {

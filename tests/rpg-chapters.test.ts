@@ -6,6 +6,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { listenLocalServer } from './local-server.mjs';
 import { Store } from '../server/store.js';
 import { AuthorLibrary } from '../server/authors.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { generateText } from '../server/providers.js';
 import { buildApp } from '../server/app.js';
@@ -49,7 +50,7 @@ function engineFor(store: Store, config: Settings, start = true, extraction: () 
     }),
     generateStructured: vi.fn(async (_provider, request, validate) => ({ value: validate(request.system.includes('# 章节自动命名') ? { title: '桥头之行' } : extraction()), inputTokens: 1, outputTokens: 1 })) as TextModels['generateStructured'],
   };
-  const engine = new StoryEngine(store, () => config, models); engines.push(engine); if (start) engine.start(); return { engine, models, requests };
+  const engine = new StoryEngine(store, () => config, withArchitecture(models)); engines.push(engine); if (start) engine.start(); return { engine, models, requests };
 }
 async function until<T>(read: () => T, accepts: (value: T) => boolean): Promise<T> {
   const deadline = Date.now() + 6000;
@@ -104,7 +105,7 @@ describe('RPG chapter budgets and durable chapter-boundary choices', () => {
     expect((await finished(ctx.engine, queued.id)).status).toBe('completed'); const state = await ready(store, ctx.engine, queued.branchId);
     expect(service.bodies).toHaveLength(2); expect(store.chapter(queued.branchId, state.chapters[0].id).text).toBe(first + last);
     expect(state.rpg?.nextChoice).toMatchObject({ question: '第二个未回答节点', jobId: queued.id, chapterId: state.chapters[0].id, maxWords: 100, instruction: '按整章预算推进', options });
-    expect(job(ctx.engine, queued.id)).toMatchObject({ inputTokens: 20, outputTokens: 10 });
+    expect(job(ctx.engine, queued.id)).toMatchObject({ inputTokens: 24, outputTokens: 12 });
     expect(ctx.engine.writingSnapshot(queued.id).text).toBe(first + last);
     expect(store.view(queued.branchId, true).state.rpg?.nextChoice).toEqual(state.rpg?.nextChoice);
     expect(() => ctx.engine.enqueue(queued.branchId, 'generate', { baseRevisionId: store.getBranch(queued.branchId).revisionId, mode: 'rpg', instruction: '直接生成不能跳过未决行动' })).toThrow('章末选择');
@@ -131,7 +132,7 @@ describe('RPG chapter budgets and durable chapter-boundary choices', () => {
     expect(JSON.stringify(service.bodies[1])).toContain('你准备如何应对守卫？'); expect(JSON.stringify(service.bodies[1])).toContain('我先观察周围，再决定是否回答守卫');
     expect(service.bodies[1].messages.some((message: any) => message.tool_calls || message.tool_call_id)).toBe(false);
     expect(store.chapter(queued.branchId, state.chapters[0].id).text).toBe(oldText); expect(store.chapter(queued.branchId, state.chapters[1].id).text).toBe(nextText);
-    expect(job(restarted.engine, next.id)).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    expect(job(restarted.engine, next.id)).toMatchObject({ inputTokens: 12, outputTokens: 6 });
   });
 
   it('requires the current revision, isolates a forked pending choice, and blocks a competing task on that line', async () => {
@@ -224,7 +225,7 @@ describe('RPG chapter budgets and durable chapter-boundary choices', () => {
     expect(state.rpg?.nextChoice?.question).toBe('节点 24'); const next = answer(store, ctx.engine, state.rpg!.nextChoice!);
     expect((await finished(ctx.engine, next.id)).status).toBe('completed'); const latest = await ready(store, ctx.engine, queued.branchId, 2);
     expect(service.bodies).toHaveLength(25); expect(ctx.requests.at(-1)?.continuationRound).toBeUndefined(); expect(ctx.requests.at(-1)?.budget).toEqual({ targetWords: 120 });
-    expect(store.chapter(queued.branchId, latest.chapters[1].id).text).toBe('你按所选方向迈出下一步。'); expect(job(ctx.engine, next.id)).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    expect(store.chapter(queued.branchId, latest.chapters[1].id).text).toBe('你按所选方向迈出下一步。'); expect(job(ctx.engine, next.id)).toMatchObject({ inputTokens: 12, outputTokens: 6 });
   }, 15000);
 
   it('retains ordinary same-chapter choices and their original protocol continuation below the chapter target', async () => {
@@ -302,7 +303,7 @@ describe('RPG chapter budgets and durable chapter-boundary choices', () => {
     expect(failed.pendingChoice).toBeUndefined(); const output = ctx.engine.listOutputs(queued.id).find(value => value.stage === 'writing')!;
     expect(ctx.engine.outputDetail(queued.id, output.id).canApply).toBe(true);
     ctx.engine.applyOutput(queued.id, output.id, { text, baseRevisionId: store.getBranch(queued.branchId).revisionId });
-    expect(job(ctx.engine, queued.id)).toMatchObject({ status: 'completed', inputTokens: 10, outputTokens: 5 });
+    expect(job(ctx.engine, queued.id)).toMatchObject({ status: 'completed', inputTokens: 12, outputTokens: 6 });
     const state = store.state(queued.branchId); expect(store.chapter(queued.branchId, state.chapters[0].id).text).toBe(text); expect(state.rpg?.nextChoice?.question).toBe('正文保存失败也不能丢失的问题');
     const extraction = await until(() => ctx.engine.listJobs().find(value => value.branchId === queued.branchId && value.kind === 'extract'), value => value?.status === 'paused');
     ctx.engine.action(extraction!.id, 'resume'); await ready(store, ctx.engine, queued.branchId);

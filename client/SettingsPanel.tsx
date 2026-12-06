@@ -25,10 +25,11 @@ const protocols: Record<ProviderProtocol, { name: string; url: string }> = {
   claude: { name: 'Anthropic · Claude', url: 'https://api.anthropic.com/v1' },
 };
 const roles = [
+  { role: 'architecture', providerKey: 'architectureProviderId', modelKey: 'architectureModel', label: '章节架构' },
   { role: 'writing', providerKey: 'writingProviderId', modelKey: 'writingModel', label: '正文写作' },
   { role: 'planning', providerKey: 'planningProviderId', modelKey: 'planningModel', label: '摘要压缩' },
   { role: 'extraction', providerKey: 'extractionProviderId', modelKey: 'extractionModel', label: '资料提取' },
-  { role: 'recall', providerKey: 'recallProviderId', modelKey: 'recallModel', label: '原文召回' },
+  { role: 'imagePlacement', providerKey: 'imagePlacementProviderId', modelKey: 'imagePlacementModel', label: 'CG 匹配' },
 ] as const;
 type Role = typeof roles[number];
 type ModelList = { signature: string; loading: boolean; models: ProviderModel[]; error?: string };
@@ -364,10 +365,10 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
         <h4>{role.label}</h4>
         {role.role === 'writing' && <>
           <div className="form-grid">
-            <TaskNumber label="检索轮数上限" optional value={tasks.writing.maxToolRounds} min={1} max={100} placeholder="留空使用默认轮数" onChange={maxToolRounds => updateTaskSettings('writing', { maxToolRounds })} />
+            <TaskNumber label="RPG 同章交互轮数上限" optional value={tasks.writing.maxToolRounds} min={1} max={100} placeholder="默认 24 轮" onChange={maxToolRounds => updateTaskSettings('writing', { maxToolRounds })} />
             <TaskNumber label="每次撰写保留原文章数" value={tasks.writing.recentChapterCount} max={100} onChange={recentChapterCount => updateTaskSettings('writing', { recentChapterCount })} />
           </div>
-          <p className="hint">轮数可设为 1～100；留空时普通撰写为 6 轮，启用扩展工具为 16 轮，RPG 为 24 轮。包含首次生成和工具调用后的后续请求，同轮可调用多个工具；检索、插画与扩展工具共用额度，RPG 按整章累计。</p>
+          <p className="hint">正式写作接收架构指引、默认上下文和指定资料，直接生成正文。</p>
           <p className="hint">自动附带最近 0～100 章的完整原文，默认 3 章，每章附有标题与章节标识。设为 0 时不自动附带整章全文，续写起点和摘要仍保留；其他正文可按需检索。章数越多，模型输入用量越大，仍受上下文上限约束。</p>
         </>}
         {role.role === 'extraction' && <>
@@ -383,12 +384,13 @@ function SettingsForm({ onBack, project, scope, onScopeChange }: { onBack: () =>
           <p className="hint">只重试资料提取，不重新生成正文。每次重试会再次调用模型，可能产生用量；0 次表示不重试。</p>
         </>}
         {role.role === 'planning' && <p className="hint">生成已发生剧情的压缩摘要候选，也用于未单独配置模型时的生图提示词优化。</p>}
-        {role.role === 'recall' && <>
-          <TaskNumber label="最多召回章节数" value={tasks.recall.maxChapters} max={100} onChange={maxChapters => updateTaskSettings('recall', { maxChapters })} />
-          <p className="hint">每次新章写作前，AI 根据你的要求、已有上下文和章节目录，选择需要额外阅读的原文，再把完整章节交给写作模型。包含改写、续写和 RPG 新章，同章继续选择不重复召回。默认最多 5 章，可设 0～100；0 表示关闭。改写目标章始终附带全文，不占召回名额，最近已附带的全文也不重复召回。</p>
-          <p className="hint">未单独选择模型时使用正文写作模型及其参数。召回会额外调用一次文字模型；失败时停止，可手动重试。召回和正式写作分别检查上下文上限，超限时提示调整，不截短原文。</p>
+        {role.role === 'architecture' && <>
+          <TaskNumber label="检索轮数上限" optional value={tasks.architecture.maxToolRounds} min={1} max={100} placeholder="留空使用默认轮数" onChange={maxToolRounds => updateTaskSettings('architecture', { maxToolRounds })} />
+          <TaskNumber label="最多额外参考章数" value={tasks.architecture.maxChapters} max={100} onChange={maxChapters => updateTaskSettings('architecture', { maxChapters })} />
+          <p className="hint">每次生成先查资料、安排逻辑与节拍、拟好大纲，并在启用时登记插画。检索默认 6 轮，启用扩展时 16 轮，RPG 每轮默认 24 轮，玩家做出选择后重新架构。默认最多补充 5 章原文，设为 0 仍会拟定大纲。</p>
         </>}
-        <label>供应商<select aria-label={`${role.label}供应商`} value={settings[role.providerKey] ?? ''} onChange={e => updateRole(role, e.target.value)}><option value="">{role.role === 'recall' ? '使用正文写作模型' : '暂不设置'}</option>{settings[role.providerKey] && !provider && <option value={settings[role.providerKey]}>连接已删除，请重新选择</option>}{settings.providers.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label>
+        {role.role === 'imagePlacement' && <p className="hint">本章有新 CG 时，正文保存后按场景描述匹配段落。找不到可靠位置时，图片保留章节关联。</p>}
+        <label>供应商<select aria-label={`${role.label}供应商`} value={settings[role.providerKey] ?? ''} onChange={e => updateRole(role, e.target.value)}><option value="">{role.role === 'architecture' ? '使用正文写作模型' : role.role === 'imagePlacement' ? '使用资料提取模型' : '暂不设置'}</option>{settings[role.providerKey] && !provider && <option value={settings[role.providerKey]}>连接已删除，请重新选择</option>}{settings.providers.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></label>
         {provider && <>
           <UpstreamModelSelect key={connectionSignature(provider)} label={role.label} model={model} list={list} onChange={value => updateModel(role, value)} />
           <label>模型名称（可自定义）<input aria-label={`${role.label}模型名称`} value={model} onFocus={() => startModelInput(role)} onChange={e => updateModel(role, e.target.value, true)} onBlur={() => { delete modelInputDrafts.current[role.role]; }} placeholder="选择上方模型，或输入服务商提供的模型 ID" /></label>
@@ -464,7 +466,7 @@ export function ImageSettingsEditor({ settings, onChange }: { settings: Settings
     <label>图片接口<select aria-label="图片接口" value={image.protocol} onChange={event => changeImageModel({ protocol: event.target.value as ImageSettings['protocol'] })}><option value="openai-images">OpenAI 兼容 · Images</option><option value="gemini">Gemini · 图片生成</option><option value="together-images">Together · 图片生成</option></select></label>
     <label>图片模型名称<input aria-label="图片模型名称" maxLength={300} value={image.model} onChange={event => changeImageModel({ model: event.target.value })} placeholder="填写供应商提供的图片生成模型 ID" /></label>
     <p className="hint">图片接口复用供应商连接的服务地址和密钥。下方参数与参考图能力按所选协议和型号显示。</p>
-    <section className="image-optimization-settings form-stack"><h3>AI 生图提示词</h3><p className="hint">手动绘图及其他插画使用此模型整理提示词；CG 同时参考前后文与相关资料。写作中的新自动 CG 由写作 AI 直接给出提示词，提交后与正文同时生成；所需参考图未完成时等待，不再调用此优化模型。自动尺寸由相应的文字 AI 建议，固定设置优先。</p><div className="form-grid">
+    <section className="image-optimization-settings form-stack"><h3>AI 生图提示词</h3><p className="hint">手动绘图及其他插画使用此模型整理提示词；CG 同时参考前后文与相关资料。新自动 CG 由章节架构模型 直接给出提示词，提交后与正文同时生成；所需参考图未完成时等待，不再调用此优化模型。自动尺寸由相应的文字 AI 建议，固定设置优先。</p><div className="form-grid">
       <label>生图提示词优化供应商<select aria-label="生图提示词优化供应商" value={image.promptProviderId || ''} onChange={event => patch({ promptProviderId: event.target.value, promptModel: '' })}><option value="">自动使用摘要压缩或正文写作模型</option>{image.promptProviderId && !settings.providers.some(provider => provider.id === image.promptProviderId) && <option value={image.promptProviderId}>连接已删除，请重新选择</option>}{settings.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
       <label>生图提示词优化模型<input aria-label="生图提示词优化模型" maxLength={300} value={image.promptModel || ''} onChange={event => patch({ promptModel: event.target.value })} placeholder={image.promptProviderId ? '填写此供应商的文字模型 ID' : fallbackModel || '自动使用已配置的文字模型'} /></label>
     </div>{!image.promptProviderId && <p className="hint">默认先使用摘要压缩模型，再使用正文写作模型。{fallbackName && fallbackModel ? `当前默认：${fallbackName} · ${fallbackModel}。` : '请先配置至少一个文字模型。'}</p>}<label>提示词优化系统要求（可选）<textarea aria-label="提示词优化系统要求" maxLength={10000} rows={3} value={image.promptSystemPrompt || ''} onChange={event => patch({ promptSystemPrompt: event.target.value })} placeholder="例如：按画面主体、构图、服装、环境、光线组织提示词，保留已确认的角色外貌。" /></label></section>
@@ -493,6 +495,6 @@ export function ImageSettingsEditor({ settings, onChange }: { settings: Settings
     <label className="checkbox"><input type="checkbox" checked={image.autoPortrait} onChange={event => patch({ autoPortrait: event.target.checked })} />自动生成人物立绘并更新形象</label>
     <p className="hint">AI 根据剧情决定是否更新服装、发型或其他形象；新立绘成功并关联资料后启用，旧图保留。已有合适版本时可直接切换。参考图中的服装是否沿用，由 AI 结合当前场景决定。</p>
     <label className="checkbox"><input type="checkbox" checked={image.autoCG} onChange={event => patch({ autoCG: event.target.checked })} />场景变化或大场面时自动生成 CG</label>
-    <p className="hint">插画与正文同时生成，仅等待实际需要的参考图。CG 附带场景描述，先关联本章，正文保存后由资料提取模型单独匹配正文位置，与资料整理分别进行；人物立绘在资料确认后关联人物。写作页面和图册可查看进度，失败和中断由作者手动重试。</p>
+    <p className="hint">插画与正文同时生成，仅等待实际需要的参考图。CG 附带场景描述，先关联本章，正文保存后由 CG 匹配模型单独匹配正文位置，与资料整理分别进行；人物立绘在资料确认后关联人物。写作页面和图册可查看进度，失败和中断由作者手动重试。</p>
   </>;
 }

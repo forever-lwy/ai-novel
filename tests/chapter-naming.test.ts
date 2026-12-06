@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import { generateStructured } from '../server/providers.js';
@@ -37,7 +38,7 @@ function models(title: (request: ModelRequest) => unknown | Promise<unknown> = (
 function harness(model = models(), config?: Settings, store = new Store(mkdtempSync(join(tmpdir(), 'novel-auto-title-')))) {
   if (!stores.includes(store)) stores.push(store);
   const settings: Settings = config ?? { providers: [{ id: 'mock', name: '本地模拟', protocol: 'openai-chat', baseUrl: 'http://unused.invalid', model: 'writer', maxOutputTokens: 1024, contextTokens: 64000 }], writingProviderId: 'mock', extractionProviderId: 'mock', planningProviderId: 'mock', taskSettings: { extraction: { autoRetry: true, maxRetries: 2, retryDelayMs: 0 } } };
-  const project = store.createProject({ title: '自动题名测试' }); const engine = new StoryEngine(store, () => settings, model); engines.push(engine); engine.start();
+  const project = store.createProject({ title: '自动题名测试' }); const engine = new StoryEngine(store, () => settings, withArchitecture(model)); engines.push(engine); engine.start();
   return { store, project, engine, model, settings };
 }
 type Context = ReturnType<typeof harness>;

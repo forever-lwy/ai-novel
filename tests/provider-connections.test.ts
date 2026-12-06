@@ -135,7 +135,7 @@ describe('provider connections and task model assignments', () => {
     expect(saved.statusCode).toBe(200); expect(saved.body).not.toContain('shared-profile-private-key');
     expect(JSON.parse(ctx.settings.meta('settings')!).modelParameters.every((profile: { role?: string }) => profile.role)).toBe(true);
     expect(ctx.settings.get().providers[0].apiKey).toBe('shared-profile-private-key');
-    expect(modelRoles.map(role => { const profile = ctx.settings.get().modelParameters!.find(profile => profile.model === 'shared' && profile.role === role)!; return [role, profile.temperature, profile.maxOutputTokens]; })).toEqual([['writing', 0, 6144], ['planning', 0.8, 6144], ['extraction', undefined, 2048], ['recall', 0, 6144]]);
+    expect(modelRoles.map(role => { const profile = ctx.settings.get().modelParameters!.find(profile => profile.model === 'shared' && profile.role === role)!; return [role, profile.temperature, profile.maxOutputTokens]; })).toEqual([['writing', 0, 6144], ['planning', 0.8, 6144], ['extraction', undefined, 2048], ['architecture', 0, 6144], ['imagePlacement', 0, 6144]]);
   });
 
   it('rejects missing providers, empty or malformed task models and duplicate connections without mutation', async () => {
@@ -190,6 +190,7 @@ describe('provider connections and task model assignments', () => {
   it('routes compression, writing and extraction through distinct models on one supplier', async () => {
     const ctx = await context(); const requests: { model: string; max_tokens: number; temperature: number }[] = [];
     const baseUrl = await endpoint((_request, response, body) => {
+      if (body.messages.some((message: { content?: string }) => message.content?.includes('# 章节架构'))) return json(response, { choices: [{ message: { content: JSON.stringify({ outline: '前往灯塔', chapterKeys: [] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 2 } });
       requests.push(body);
       const text = body.model === 'planner' ? JSON.stringify({ text: '灯塔' })
         : body.model === 'extractor' ? JSON.stringify({ summary: '旅人抵达灯塔', entities: [], relations: [], foreshadows: [] }) : '旅人来到灯塔。';
@@ -223,6 +224,7 @@ describe('provider connections and task model assignments', () => {
   it('uses independent role limits and temperatures for compression, writing and extraction on the same supplier and model', async () => {
     const ctx = await context(); const requests: { model: string; max_tokens: number; temperature: number }[] = [];
     const baseUrl = await endpoint((_request, response, body) => {
+      if (body.messages.some((message: { content?: string }) => message.content?.includes('# 章节架构'))) return json(response, { choices: [{ message: { content: JSON.stringify({ outline: '前往灯塔', chapterKeys: [] }) }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 2 } });
       requests.push(body);
       const text = body.max_tokens === 2048 ? JSON.stringify({ text: '灯塔' })
         : body.max_tokens === 3072 ? JSON.stringify({ summary: '旅人抵达灯塔', entities: [], relations: [], foreshadows: [] }) : '旅人来到灯塔。';

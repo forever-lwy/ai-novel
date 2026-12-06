@@ -383,10 +383,11 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
   app.put('/api/settings', async request => {
     const input = settingsSchema.parse(request.body) as Settings;
     const current = settings.get();
-    if (input.recallProviderId === undefined) {
-      input.recallProviderId = current.recallProviderId; input.recallModel = current.recallModel;
+    for (const role of ['architecture', 'imagePlacement'] as const) {
+      if (input[`${role}ProviderId`] !== undefined) continue;
+      input[`${role}ProviderId`] = current[`${role}ProviderId`]; input[`${role}Model`] = current[`${role}Model`];
       const profiles = input.modelParameters ?? [];
-      input.modelParameters = [...profiles, ...(current.modelParameters ?? []).filter(profile => profile.role === 'recall' && !profiles.some(value => value.role === 'recall' && value.providerId === profile.providerId && value.model.trim() === profile.model.trim()))];
+      input.modelParameters = [...profiles, ...(current.modelParameters ?? []).filter(profile => profile.role === role && !profiles.some(value => value.role === role && value.providerId === profile.providerId && value.model.trim() === profile.model.trim()))];
     }
     if (input.providers.some(provider => hasUrlCredentials(provider.baseUrl))) fail('服务地址不能包含密钥或 Token 查询参数，请移到独立密钥字段。');
     if (input.promptTemplates !== undefined) {
@@ -415,7 +416,7 @@ export async function buildApp(options: { dataDir?: string; startEngine?: boolea
     for (const role of modelRoles) {
       const id = b[`${role}ProviderId`];
       if (id && !ids.has(id)) fail('所选任务对应的供应商连接不存在。');
-      if (id && !b[`${role}Model`]) fail(`${role === 'writing' ? '写作' : role === 'planning' ? '摘要压缩' : role === 'recall' ? '原文召回' : '资料提取'}任务需要选择或填写模型名称。`);
+      if (id && !b[`${role}Model`]) fail(`${role === 'writing' ? '写作' : role === 'planning' ? '摘要压缩' : role === 'architecture' ? '章节架构' : role === 'imagePlacement' ? 'CG 匹配' : '资料提取'}任务需要选择或填写模型名称。`);
     }
     const profiles = new Set<string>();
     for (const profile of b.modelParameters ?? []) {

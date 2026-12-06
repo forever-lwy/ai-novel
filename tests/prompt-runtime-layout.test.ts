@@ -16,12 +16,13 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
     const templates = defaultPromptTemplates(), general = activePromptPreset(templates, 'general');
     // v5 is explicitly bound. Changing the global selection must not redirect edits.
     templates.general!.selected = templates.general!.presets[1].id;
-    general.blocks.unshift(rule('boundary', { content: '第一条 {{projectTitle}}' }));
-    general.blocks.push(rule('illustrations', { content: '绘图指导 {{#cg}}仅画场景{{/cg}}{{#portrait}}仅画人物{{/portrait}}' }), rule('stage', { enabled: false }));
-    const compile = (cg: boolean) => compileTaskPrompt(templates, 'writing', values, { illustrations: { cg, portrait: false } });
+    templates.presets.architecture[0].generalPresetId = general.id;
+    general.blocks.unshift(rule('architectureReview', { content: '第一条 {{projectTitle}}' }));
+    general.blocks.push(rule('illustrations', { content: '绘图指导 {{#cg}}仅画场景{{/cg}}{{#portrait}}仅画人物{{/portrait}}' }), rule('architectureFormat', { enabled: false }));
+    const compile = (cg: boolean) => compileTaskPrompt(templates, 'architecture', values, { illustrations: { cg, portrait: false } });
     const request = compile(true);
     expect(request.messages[0]).toEqual({ role: 'system', content: '第一条 灯塔' });
-    expect(request.system.indexOf('绘图指导 仅画场景')).toBeGreaterThan(request.system.indexOf('# 当前任务'));
+    expect(request.system.indexOf('绘图指导 仅画场景')).toBeGreaterThan(request.system.indexOf('# 章节架构'));
     const wire = buildRequestSnapshot(config(protocol), request).body;
     for (const text of ['第一条 灯塔', '绘图指导 仅画场景']) expect(wire.split(text)).toHaveLength(2);
     for (const text of ['# 资料边界与查询', '# 插画任务', '# 正文阶段', '仅画人物']) expect(wire).not.toContain(text);

@@ -8,7 +8,7 @@ export function projectModelSettings(settings: Settings, role: ModelRole): Proje
     providerId: normalized[`${role}ProviderId`] ?? '', model: normalized[`${role}Model`] ?? '',
     modelParameters: normalized.modelParameters?.filter(profile => profile.role === role) ?? [],
     ...(role === 'writing' ? { writing: normalizeTaskSettings(settings.taskSettings).writing } : {}),
-    ...(role === 'recall' ? { recall: normalizeTaskSettings(settings.taskSettings).recall } : {}),
+    ...(role === 'architecture' ? { architecture: normalizeTaskSettings(settings.taskSettings).architecture } : {}),
     ...(role === 'extraction' ? { extraction: normalizeTaskSettings(settings.taskSettings).extraction } : {}),
   });
 }
@@ -23,7 +23,7 @@ export function resolveProjectSettings(global: Settings, overrides: ProjectSetti
     result[`${role}Model`] = task.model;
     result.modelParameters = [...(result.modelParameters ?? []).filter(profile => profile.role !== role), ...structuredClone(task.modelParameters)];
     if (role === 'writing' && task.writing) result.taskSettings = { ...normalizeTaskSettings(result.taskSettings), writing: structuredClone(task.writing) };
-    if (role === 'recall') result.taskSettings = { ...normalizeTaskSettings(result.taskSettings), recall: normalizeTaskSettings({ recall: task.recall }).recall };
+    if (role === 'architecture') result.taskSettings = { ...normalizeTaskSettings(result.taskSettings), architecture: normalizeTaskSettings({ architecture: task.architecture }).architecture };
     if (role === 'extraction') result.taskSettings = { ...normalizeTaskSettings(result.taskSettings), extraction: normalizeTaskSettings({ extraction: task.extraction }).extraction };
   }
   if (overrides.promptTemplates) result.promptTemplates = structuredClone(overrides.promptTemplates);

@@ -54,16 +54,20 @@ function harness(turns: Turn[], options: { autoCG?: boolean; autoPortrait?: bool
   let currentTurn = -1; let failedExtraction = false;
   const models: TextModels = {
     generateText: vi.fn(async (_provider, request) => {
-      const turn = turns[++currentTurn]; requests.push(request);
+      const turn = turns[currentTurn];
       request.onTextDelta?.(turn.text);
-      for (const image of turn.images) {
-        const name = image.reuseImageId ? 'select_character_portrait' : image.kind === 'portrait' ? 'generate_character_portrait' : 'generate_scene_cg';
-        const tool = request.tools?.find(tool => tool.name === name);
-        if (tool) await tool.execute(image.reuseImageId ? { name: image.name, imageId: image.reuseImageId } : image.kind === 'portrait' ? { name: image.name, description: image.description, ...(image.updateExisting === undefined ? {} : { updateExisting: image.updateExisting }) } : image.prompt ? { sceneDescription: image.sceneDescription, prompt: image.prompt, referenceNames: image.referenceNames, parameters: image.parameters } : { sourceText: image.sourceText, description: image.description });
-      }
       return { text: turn.text, inputTokens: 10, outputTokens: 20 };
     }),
     generateStructured: vi.fn(async (_provider, request, validate) => {
+      if (request.finalTurnOnly) {
+        const turn = turns[++currentTurn]; requests.push(request);
+        for (const image of turn.images) {
+          const name = image.reuseImageId ? 'select_character_portrait' : image.kind === 'portrait' ? 'generate_character_portrait' : 'generate_scene_cg';
+          const tool = request.tools?.find(tool => tool.name === name);
+          if (tool) await tool.execute(image.reuseImageId ? { name: image.name, imageId: image.reuseImageId } : image.kind === 'portrait' ? { name: image.name, description: image.description, ...(image.updateExisting === undefined ? {} : { updateExisting: image.updateExisting }) } : image.prompt ? { sceneDescription: image.sceneDescription, prompt: image.prompt, referenceNames: image.referenceNames, parameters: image.parameters } : { sourceText: image.sourceText, description: image.description });
+        }
+        return { value: validate({ outline: '本轮场景安排', chapterKeys: [] }), inputTokens: 2, outputTokens: 1 };
+      }
       if (request.system.includes('独立的插画定位任务')) {
         const scenes = JSON.parse(request.prompt.split('\n')[1]) as { id: string; sceneDescription: string }[];
         return { value: validate({ placements: scenes.map(image => ({ imageId: image.id, paragraph: image.sceneDescription.includes('不存在') ? null : turns[currentTurn].text.includes('\n') ? 2 : 1 })) }), inputTokens: 2, outputTokens: 3 };
@@ -328,7 +332,7 @@ describe('automatic images across writing, extraction and image persistence', ()
     const background = ctx.engine.listJobs().find(job => job.kind === 'extract')!;
     ctx.engine.action(background.id, 'retry'); await finish(ctx, 2);
     expect(ctx.models.generateText).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(ctx.models.generateStructured).mock.calls.filter(([, request]) => !request.system.includes('独立的插画定位任务'))).toHaveLength(2);
+    expect(vi.mocked(ctx.models.generateStructured).mock.calls.filter(([, request]) => !request.finalTurnOnly && !request.system.includes('独立的插画定位任务'))).toHaveLength(2);
     expect(ctx.generator).toHaveBeenCalledTimes(2);
   });
 
@@ -379,7 +383,7 @@ describe('automatic images across writing, extraction and image persistence', ()
     expect(saved.payload.pendingIllustrationChapterId).toBeUndefined();
     expect(saved.payload.imagesRequestedFor).toBe(chapterId);
     expect(ctx.models.generateText).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(ctx.models.generateStructured).mock.calls.filter(([, request]) => !request.system.includes('独立的插画定位任务'))).toHaveLength(1);
+    expect(vi.mocked(ctx.models.generateStructured).mock.calls.filter(([, request]) => !request.finalTurnOnly && !request.system.includes('独立的插画定位任务'))).toHaveLength(1);
     expect(ctx.generator).toHaveBeenCalledTimes(withImages ? 2 : 0);
   });
 });

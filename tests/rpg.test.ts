@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { listenLocalServer } from './local-server.mjs';
 import { Store } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
-import { generateText } from '../server/providers.js';
+import { generateStructured, generateText } from '../server/providers.js';
 import { buildApp } from '../server/app.js';
 import { defaultPromptTemplates, validatePromptTemplates } from '../shared/prompt-templates.js';
 import { withDramatronPresets } from './fixtures/prompt-presets.js';
@@ -44,9 +45,11 @@ async function upstream(reply?: (body: any, response_: ServerResponse, index: nu
   return { bodies, url: `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/v1` };
 }
 const settings = (url: string): Settings => ({ providers: [{ id: 'local', name: '本地协议模拟', protocol: 'openai-chat', baseUrl: url, model: 'writer', maxOutputTokens: 1000, contextTokens: 64000 }], writingProviderId: 'local', planningProviderId: 'local', extractionProviderId: 'local' });
-function engineFor(store: Store, config: Settings) {
+function engineFor(store: Store, config: Settings, realArchitect = false) {
   const models: TextModels = { generateText, generateStructured: vi.fn(async (_config, request, validate) => ({ value: validate(request.system.includes('# 章节自动命名') ? { title: '桥头之行' } : extraction()), inputTokens: 1, outputTokens: 1 })) as TextModels['generateStructured'] };
-  const engine = new StoryEngine(store, () => config, models); engines.push(engine); engine.start(); return engine;
+  const extract = models.generateStructured;
+  if (realArchitect) models.generateStructured = (provider, request, validate) => request.finalTurnOnly ? generateStructured(provider, request, validate) : extract(provider, request, validate);
+  const engine = new StoryEngine(store, () => config, realArchitect ? models : withArchitecture(models)); engines.push(engine); engine.start(); return engine;
 }
 async function until<T>(read: () => T, accepts: (value: T) => boolean, timeoutMs = 5000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -78,22 +81,33 @@ describe('durable RPG story choices', () => {
     expect(service.bodies).toHaveLength(2); expect(store.state(queued.branchId).chapters).toHaveLength(0);
   });
 
-  it('resumes an RPG decision saved beyond the former round and call-count ceilings', async () => {
-    const service = await upstream((_body, reply, index) => {
-      if (index < 25) response(reply, '你继续查阅资料。', Array.from({ length: 4 }, (_, offset) => ({ id: `read-${index}-${offset}`, name: 'list_text_files', args: {} })));
-      else if (index === 25) response(reply, '你站在岔路口。', [{ id: 'late-decision', name: 'ask_user', args: { question: '接下来去哪里？', options } }]);
+  it('rebuilds the outline and evidence on a player decision after a long architecture turn', async () => {
+    let lookups = 0; let plans = 0; const writers: any[] = [];
+    const service = await upstream((body, reply) => {
+      if (body.model === 'architect') {
+        if (!plans && lookups < 25) {
+          lookups++; return response(reply, '', [{ id: `read-${lookups}`, name: 'list_text_files', args: {} }]);
+        }
+        plans++; return response(reply, JSON.stringify({ outline: plans === 1 ? '让玩家在岔路口决定方向' : '按玩家决定描写过桥', chapterKeys: [] }));
+      }
+      writers.push(body);
+      if (writers.length === 1) response(reply, '你站在岔路口。', [{ id: 'decision', name: 'ask_user', args: { question: '接下来去哪里？', options } }]);
       else response(reply, '你沿着桥头继续前进。');
     });
     const store = makeStore(), config = settings(service.url);
-    config.taskSettings = { ...defaultTaskSettings(), writing: { maxToolRounds: 30, recentChapterCount: 0 } };
-    const engine = engineFor(store, config), project = store.createProject({ title: '长检索轮数体验' });
-    const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '体验', title: '旅途', maxWords: 20000, rpg: originalSetup() });
+    config.architectureProviderId = 'local'; config.architectureModel = 'architect';
+    config.taskSettings = { ...defaultTaskSettings(), architecture: { maxToolRounds: 30, maxChapters: 5 } };
+    const engine = engineFor(store, config, true), project = store.createProject({ title: '长检索轮数体验' });
+    const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '体验', title: '旅途', rpg: originalSetup() });
     const waiting = await paused(engine, queued.id, 20000);
-    expect(rawJob(store, queued.id).payload.rpgContinuation).toMatchObject({ round: 26, callCount: 101 });
     engine.choose(queued.id, { choiceId: waiting.pendingChoice!.id, optionId: 'bridge' });
     expect((await completed(engine, queued.id, 20000)).status).toBe('completed');
-    expect(service.bodies).toHaveLength(27);
-    expect(store.chapter(queued.branchId, store.state(queued.branchId).chapters[0].id).text).toBe('你继续查阅资料。'.repeat(25) + '你站在岔路口。你沿着桥头继续前进。');
+    expect(plans).toBe(2); expect(lookups).toBe(25); expect(writers).toHaveLength(2);
+    expect(JSON.stringify(writers[0])).toContain('让玩家在岔路口决定方向'); expect(JSON.stringify(writers[1])).toContain('按玩家决定描写过桥');
+    const lastPlan = service.bodies.filter(body => body.model === 'architect').at(-1);
+    expect(JSON.stringify(lastPlan)).toContain('你站在岔路口。'); expect(JSON.stringify(lastPlan)).toContain('前往桥头');
+    expect(writers.flatMap(body => body.tools).map(tool => tool.function.name)).not.toContain('list_text_files');
+    expect(store.chapter(queued.branchId, store.state(queued.branchId).chapters[0].id).text).toBe('你站在岔路口。你沿着桥头继续前进。');
   }, 30000);
 
   it('restores a layered-tool choice from backup and continues with original transport after preset changes', async () => {
@@ -151,7 +165,7 @@ describe('durable RPG story choices', () => {
     const project = store.createProject({ title: '小说穿越' }); const canonRevision = store.getBranch(project.mainBranchId).revisionId;
     const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: canonRevision, mode: 'rpg', instruction: '体验小说', rpg: originalSetup() });
     const waiting = await paused(engine, queued.id);
-    expect(service.bodies).toHaveLength(1); expect(waiting).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    expect(service.bodies).toHaveLength(1); expect(waiting).toMatchObject({ inputTokens: 12, outputTokens: 6 });
     expect(engine.writingSnapshot(waiting.id).text).toBe('你站在岔路口。');
     expect(engine.listWritingActivities(waiting.id).find(activity => activity.name === 'ask_user')?.status).toBe('running');
     expect(() => engine.action(waiting.id, 'resume')).toThrow('请先选择');
@@ -165,7 +179,7 @@ describe('durable RPG story choices', () => {
     expect((await completed(restarted, waiting.id)).status).toBe('completed');
     expect(service.bodies).toHaveLength(2); expect(JSON.stringify(service.bodies[1])).toContain('我先观察街上的行人');
     expect(store.exportText(waiting.branchId)).toContain('你站在岔路口。你依照自己的决定走向桥头。');
-    expect(job(restarted, waiting.id)).toMatchObject({ inputTokens: 20, outputTokens: 10, pendingChoice: undefined });
+    expect(job(restarted, waiting.id)).toMatchObject({ inputTokens: 24, outputTokens: 12, pendingChoice: undefined });
     expect(store.state(project.mainBranchId).chapters).toHaveLength(0); expect(store.getBranch(project.mainBranchId).revisionId).toBe(canonRevision);
   });
 
@@ -203,12 +217,18 @@ describe('durable RPG story choices', () => {
 
   it('restores independent waiting jobs with opaque protocol history and aliases old retrieval IDs', async () => {
     let oldEntityId = ''; let oldTextPath = '';
-    const service = await upstream((_body, reply, index) => {
-      if (index === 0) response(reply, '你看见林舟。', [{ id: 'pick', name: 'ask_user', args: { question: '如何回应？', options } }]);
-      else if (index === 1) response(reply, '', [{ id: 'lookup', name: 'read_entity', args: { id: oldEntityId } }, { id: 'file-lookup', name: 'read_text_file', args: { path: oldTextPath } }]);
+    let writerTurns = 0; let restoredLookup = false;
+    const service = await upstream((body, reply) => {
+      if (body.model === 'architect') {
+        if (writerTurns && !restoredLookup) { restoredLookup = true; return response(reply, '', [{ id: 'lookup', name: 'read_entity', args: { id: oldEntityId } }, { id: 'file-lookup', name: 'read_text_file', args: { path: oldTextPath } }]); }
+        const refs = body.messages.filter((message: any) => message.role === 'tool').map((message: any) => JSON.parse(message.content).referenceId);
+        return response(reply, JSON.stringify({ outline: '让林舟回应', chapterKeys: [], materialIds: refs }));
+      }
+      if (writerTurns++ === 0) response(reply, '你看见林舟。', [{ id: 'pick', name: 'ask_user', args: { question: '如何回应？', options } }]);
       else response(reply, '林舟继续讲述城中的情况。');
     });
-    const store = makeStore(), config = settings(service.url), engine = engineFor(store, config), project = store.createProject({ title: '备份体验' });
+    const store = makeStore(), config = settings(service.url); config.architectureProviderId = 'local'; config.architectureModel = 'architect';
+    const engine = engineFor(store, config, true), project = store.createProject({ title: '备份体验' });
     const view = store.updateEntity(project.mainBranchId, store.getBranch(project.mainBranchId).revisionId, { id: '', kind: 'character', name: '林舟', aliases: [], description: '旅人', visibility: 'public', locked: true, facts: [] });
     oldEntityId = view.state.entities[0].id;
     append(store, project.mainBranchId, '第16章 原作标题');
@@ -216,16 +236,42 @@ describe('durable RPG story choices', () => {
     oldTextPath = (await context.tools.find(tool => tool.name === 'list_text_files')!.execute({}) as any).files[0].path;
     const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '', rpg: { character: { kind: 'existing', entityId: oldEntityId, name: '', description: '' } } });
     const waiting = await paused(engine, queued.id); await engine.close();
-    const restored = store.restoreProject(store.exportProject(project.id)); const replacement = engineFor(store, config);
+    const restored = store.restoreProject(store.exportProject(project.id)); const replacement = engineFor(store, config, true);
     const copy = replacement.listJobs(restored.id).find(job_ => job_.kind === 'generate')!;
     expect(copy.id).not.toBe(waiting.id); expect(copy.branchId).not.toBe(waiting.branchId);
     expect(rawJob(store, copy.id).payload.rpgContinuation).toEqual(rawJob(store, waiting.id).payload.rpgContinuation);
     expect(store.state(copy.branchId).rpg?.character.entityId).not.toBe(oldEntityId);
     replacement.choose(copy.id, { choiceId: copy.pendingChoice!.id, optionId: 'bridge' });
-    expect((await completed(replacement, copy.id)).status).toBe('completed'); expect(service.bodies).toHaveLength(3);
-    const lookupResult = service.bodies[2].messages.filter((message: any) => message.role === 'tool');
+    expect((await completed(replacement, copy.id)).status).toBe('completed'); expect(service.bodies).toHaveLength(5);
+    const lookupResult = service.bodies.at(-1).messages.filter((message: any) => message.role === 'tool');
     expect(JSON.stringify(lookupResult)).toContain('林舟'); expect(JSON.stringify(lookupResult)).toContain('第16章 原作标题'); expect(JSON.stringify(lookupResult)).not.toContain('该路径不在捕获语料'); expect(JSON.stringify(lookupResult)).not.toContain('没有此资料');
     expect(job(replacement, waiting.id).status).toBe('paused'); expect(store.state(waiting.branchId).chapters).toHaveLength(1);
+  });
+
+  it('upgrades an old paused RPG batch without replaying research or dropping a second player decision', async () => {
+    const writers: any[] = [], plans: any[] = [];
+    const service = await upstream((body, reply) => {
+      if (body.model === 'architect') { plans.push(body); return response(reply, JSON.stringify({ outline: '承接玩家行动，推进到城门。', chapterKeys: [] })); }
+      writers.push(body);
+      if (writers.length === 1) response(reply, '你看向城门。', ['回应店主？', '回应守卫？'].map((question, index) => ({ id: 'q' + index, name: 'ask_user', args: { question, options } })));
+      else response(reply, '守卫向你点头。');
+    });
+    const store = makeStore(), config = settings(service.url); config.architectureProviderId = 'local'; config.architectureModel = 'architect';
+    const engine = engineFor(store, config, true), project = store.createProject({ title: '旧体验存档' });
+    const job = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '入城', title: '旅途', rpg: originalSetup() });
+    const waiting = await paused(engine, job.id); const old = rawJob(store, job.id);
+    delete old.payload.writingArchitecture; delete old.payload.rpgWritingOnly;
+    const checkpoint = old.payload.rpgContinuation as { body: { tools: unknown[] } };
+    checkpoint.body.tools.push({ type: 'function', function: { name: 'read_chapter', parameters: { type: 'object' } } });
+    store.db.prepare('UPDATE jobs SET data=? WHERE id=?').run(JSON.stringify(old), old.id);
+    const next = engine.choose(job.id, { choiceId: waiting.pendingChoice!.id, customText: '向店主道谢' });
+    expect(next.pendingChoice?.question).toBe('回应守卫？'); expect(writers).toHaveLength(1);
+    engine.choose(job.id, { choiceId: next.pendingChoice!.id, customText: '向守卫出示凭据' });
+    expect((await completed(engine, job.id)).status).toBe('completed');
+    expect(plans).toHaveLength(2); expect(writers).toHaveLength(2);
+    for (const body of [plans[1], writers[1]]) for (const text of ['你看向城门。', '向店主道谢', '向守卫出示凭据']) expect(JSON.stringify(body)).toContain(text);
+    expect(writers[1].tools.map((tool: any) => tool.function.name)).not.toContain('read_chapter');
+    expect(engine.writingSnapshot(job.id).text).toBe('你看向城门。守卫向你点头。');
   });
 
   it('retains prose but fails a model that never asks the player for a choice', async () => {
@@ -254,7 +300,7 @@ describe('durable RPG story choices', () => {
     expect((await completed(engine, queued.id)).status).toBe('completed'); expect(service.bodies).toHaveLength(2);
     const answers = service.bodies[1].messages.filter((message: any) => message.role === 'tool');
     expect(answers.at(-2).content).toContain('前往桥头'); expect(answers.at(-1).content).toContain('我向守卫解释来意');
-    expect(job(engine, queued.id)).toMatchObject({ inputTokens: 20, outputTokens: 10 });
+    expect(job(engine, queued.id)).toMatchObject({ inputTokens: 26, outputTokens: 13 });
   });
 
   it.each(['resume', 'retry'] as const)('handles explicit %s after a failed RPG turn and counts each charge once', async action => {
@@ -269,10 +315,10 @@ describe('durable RPG story choices', () => {
     const queued = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, mode: 'rpg', instruction: '', rpg: originalSetup() });
     const waiting = await paused(engine, queued.id); engine.choose(queued.id, { choiceId: waiting.pendingChoice!.id, optionId: 'bridge' });
     expect(await completed(engine, queued.id)).toMatchObject({ status: 'failed', canResumeDraft: true }); expect(service.bodies).toHaveLength(2);
-    expect(job(engine, queued.id)).toMatchObject({ inputTokens: 18, outputTokens: 9 });
+    expect(job(engine, queued.id)).toMatchObject({ inputTokens: 22, outputTokens: 11 });
     expect(engine.writingSnapshot(queued.id).text).toContain('失败请求的半句话');
     engine.action(queued.id, action); expect((await completed(engine, queued.id)).status).toBe('completed');
-    expect(service.bodies).toHaveLength(3); expect(job(engine, queued.id)).toMatchObject({ inputTokens: 28, outputTokens: 14 });
+    expect(service.bodies).toHaveLength(3); expect(job(engine, queued.id)).toMatchObject({ inputTokens: 32, outputTokens: 16 });
     const fragment = action === 'resume' ? '失败请求的半句话。' : '';
     expect(engine.writingSnapshot(queued.id).text).toBe('你站在岔路口。' + fragment + '你走到桥头。');
     expect(store.exportText(queued.branchId)).toContain(engine.writingSnapshot(queued.id).text);

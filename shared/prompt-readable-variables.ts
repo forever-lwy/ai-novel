@@ -33,7 +33,8 @@ function extractionIndexText(value: unknown): string {
 export function prepareReadablePromptVariables(task: PromptTask, variables: Record<string, string | number | undefined>): Record<string, string | number | undefined> {
   const result = { ...variables };
   const fill = (key: string, value: () => string) => { if (result[key] === undefined) result[key] = value(); };
-  if (task === 'writing') {
+  if (task === 'architecture') fill('maxChapters', () => String(defaultTaskSettings().architecture.maxChapters));
+  if (task === 'writing' || task === 'architecture') {
     const context = parseMaterial(variables.context);
     const materials = parseMaterial(variables.storyMaterials ?? variables.context);
     const anchor = variables.continuationAnchor ?? (object(context) ? context.continuationAnchor : undefined) ?? (object(materials) ? materials.continuationAnchor : undefined);
@@ -46,8 +47,7 @@ export function prepareReadablePromptVariables(task: PromptTask, variables: Reco
     fill('recentChaptersText', () => recent === undefined ? '尚未提供已保存章节。' : formatRecentChapters(recent));
     fill('continuationAnchorText', () => formatContinuationAnchor(anchor));
     fill('contextText', () => `# 故事资料\n${result.storyMaterialsText}\n\n# 最近章节原文\n${result.recentChaptersText}\n\n# 续写起点\n${result.continuationAnchorText}`);
-  } else if (task === 'recall') fill('maxChapters', () => String(defaultTaskSettings().recall.maxChapters));
-  else if (task === 'extraction') fill('extractionIndexText', () => extractionIndexText(variables.context));
+  } else if (task === 'extraction') fill('extractionIndexText', () => extractionIndexText(variables.context));
   else if (task === 'image') fill('imageInputText', () => formatSerializedPromptMaterial(variables.imageInput));
   return result;
 }

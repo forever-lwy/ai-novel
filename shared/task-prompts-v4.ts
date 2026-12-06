@@ -15,7 +15,7 @@ export function taskPresetsV4(extractionRules: string, compressionRules: string)
       blocks: [
         block('writing-v4-task', '写作职责', 'system', `# 当前任务：故事正文
 在当前故事线上完成作者指定的写作范围。只交付本轮新增正文，不附章节编号、回顾摘要、资料整理、状态栏或任务说明。
-以最新已保存正文的实际结尾为续写起点，不重复已经发生的情节；改写仅替换指定范围。缺少已有事实时先查询资料，不能凭印象改设定。
+以最新已保存正文的实际结尾为续写起点，不重复已经发生的情节；改写仅替换指定范围。结合本轮架构指引和参考资料写作，不能凭印象改设定。
 使用全部作者资料安排剧情，但角色只能依据其已知信息行动。RPG 中用户角色的自主行动、台词和选择由用户决定。`),
         block('writing-v4-materials', '故事资料与历史正文', 'user', `# 故事资料
 {{storyMaterialsText}}

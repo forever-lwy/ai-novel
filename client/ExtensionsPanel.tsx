@@ -95,7 +95,7 @@ export function ExtensionsPanel({ onDirtyChange, onBusyChange }: { onDirtyChange
   const codeInput = (label: string, value: string, onChange: (value: string) => void, rows = 5) => <label>{label}<textarea aria-label={label} className="extension-code" rows={rows} spellCheck={false} value={value} onChange={event => onChange(event.target.value)} /></label>;
   if (!config) return <section aria-label="工具与技能加载状态">{loading ? <Spinner /> : <><Notice error={error} /><button type="button" className="button secondary" disabled={busy} onClick={() => void reload()}>重新加载工具与技能</button></>}</section>;
   return <form className="form-stack extensions-panel" aria-label="工具与技能设置" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
-    <div className="settings-section-heading"><h2>工具与技能</h2><p>为正文写作和穿越体验添加能力。模型先看名称和简介，按需加载完整说明、参数与附件，再调用工具。</p></div>
+    <div className="settings-section-heading"><h2>工具与技能</h2><p>为各创作模式的章节架构阶段添加工具。架构模型先看名称和简介，按需加载完整说明、参数与附件，再调用工具。</p></div>
     <div className="extension-disclosure"><span>1　查看简介</span><span>2　按需加载</span><span>3　调用或读取附件</span></div>
     <div className="extension-tabs" role="tablist" aria-label="扩展类型">{tabs.map((value, index) => <button key={value.id} id={`extensions-tab-${value.id}`} aria-controls={`extensions-${value.id}`} type="button" role="tab" aria-selected={tab === value.id} tabIndex={tab === value.id ? 0 : -1} disabled={busy} onClick={() => setTab(value.id)} onKeyDown={event => {
       const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : undefined;

@@ -103,7 +103,7 @@ for (const scope of ['global', 'project'] as const) test(`任务模型切换保�
     await page.getByTestId('settings-page').getByRole('button', { name: '任务模型', exact: true }).click();
   }
   const settings = page.getByTestId('settings-page');
-  const labels = { writing: '正文写作', planning: '摘要压缩', extraction: '资料提取', recall: '原文召回' };
+  const labels = { writing: '正文写作', planning: '摘要压缩', extraction: '资料提取', architecture: '章节架构', imagePlacement: 'CG 匹配' };
   for (const [index, role] of modelRoles.entries()) {
     const label = labels[role];
     await settings.getByRole('tab', { name: label, exact: true }).click();
@@ -184,13 +184,13 @@ for (const width of [1440, 390]) test(`作品设置在 ${width}px 按项覆盖�
   await expect(settings.getByRole('button', { name: '供应商连接', exact: true })).toHaveCount(0);
   await expect(settings.getByRole('button', { name: '工具与技能', exact: true })).toHaveCount(0);
   await expect(settings.getByLabel('正文写作模型名称', { exact: true })).toBeDisabled();
-  await expect(settings.getByLabel('检索轮数上限', { exact: true })).toBeDisabled();
+  await expect(settings.getByLabel('RPG 同章交互轮数上限', { exact: true })).toBeDisabled();
   await expect(settings.getByLabel('每次撰写保留原文章数', { exact: true })).toBeDisabled();
-  await expect(settings.getByLabel('检索轮数上限', { exact: true })).toHaveValue('12');
+  await expect(settings.getByLabel('RPG 同章交互轮数上限', { exact: true })).toHaveValue('12');
   await expect(settings.getByLabel('每次撰写保留原文章数', { exact: true })).toHaveValue('4');
   await settings.getByRole('button', { name: '正文写作单独设置', exact: true }).click();
   await settings.getByLabel('正文写作模型名称', { exact: true }).fill(`local-writing-${width}`);
-  await settings.getByLabel('检索轮数上限', { exact: true }).fill('22');
+  await settings.getByLabel('RPG 同章交互轮数上限', { exact: true }).fill('22');
   await settings.getByLabel('每次撰写保留原文章数', { exact: true }).fill('0');
   await settings.getByRole('tab', { name: '摘要压缩', exact: true }).click();
   await expect(settings.getByLabel('摘要压缩模型名称', { exact: true })).toBeDisabled();
@@ -219,7 +219,7 @@ for (const width of [1440, 390]) test(`作品设置在 ${width}px 按项覆盖�
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await settings.getByRole('button', { name: '作品设置', exact: true }).click();
   await expect(settings.getByLabel('正文写作模型名称', { exact: true })).toHaveValue(`local-writing-${width}`);
-  await expect(settings.getByLabel('检索轮数上限', { exact: true })).toHaveValue('22');
+  await expect(settings.getByLabel('RPG 同章交互轮数上限', { exact: true })).toHaveValue('22');
   await expect(settings.getByLabel('每次撰写保留原文章数', { exact: true })).toHaveValue('0');
   await settings.getByRole('tab', { name: '摘要压缩', exact: true }).click();
   await expect(settings.getByLabel('摘要压缩模型名称', { exact: true })).toHaveValue('planning-new');
@@ -230,21 +230,21 @@ for (const width of [1440, 390]) test(`作品设置在 ${width}px 按项覆盖�
   await settings.getByRole('button', { name: '正文写作恢复继承全局', exact: true }).click();
   await expect(settings.getByLabel('正文写作模型名称', { exact: true })).toHaveValue('global-new');
   await expect(settings.getByLabel('正文写作模型名称', { exact: true })).toBeDisabled();
-  await expect(settings.getByLabel('检索轮数上限', { exact: true })).toHaveValue('18');
+  await expect(settings.getByLabel('RPG 同章交互轮数上限', { exact: true })).toHaveValue('18');
   await expect(settings.getByLabel('每次撰写保留原文章数', { exact: true })).toHaveValue('5');
-  await expect(settings.getByLabel('检索轮数上限', { exact: true })).toBeDisabled();
+  await expect(settings.getByLabel('RPG 同章交互轮数上限', { exact: true })).toBeDisabled();
   await expect(settings.getByLabel('每次撰写保留原文章数', { exact: true })).toBeDisabled();
   await settings.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(settings.getByRole('status')).toContainText('作品设置已保存');
   expect((await (await page.request.get(`/api/projects/${project.id}/settings`)).json()).overrides.tasks.writing).toBeUndefined();
 });
 
-for (const width of [1440, 390]) test(`写作检索与原文章数在 ${width}px 校验、保留草稿和恢复默认轮数`, async ({ page }, testInfo) => {
+for (const width of [1440, 390]) test(`RPG 交互与最近原文章数在 ${width}px 校验、保留草稿和恢复默认轮数`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const { settings } = await openProjectSettings(page, `写作上下文设置 ${width}`);
   await settings.getByRole('button', { name: '全局设置', exact: true }).click();
   await settings.getByRole('button', { name: '任务模型', exact: true }).click();
-  const rounds = settings.getByLabel('检索轮数上限', { exact: true });
+  const rounds = settings.getByLabel('RPG 同章交互轮数上限', { exact: true });
   const chapters = settings.getByLabel('每次撰写保留原文章数', { exact: true });
   let saves = 0;
   page.on('request', request => { if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/settings') saves++; });
@@ -283,57 +283,57 @@ for (const width of [1440, 390]) test(`写作检索与原文章数在 ${width}px
   expect((await (await page.request.get('/api/settings')).json()).taskSettings.writing).toEqual({ recentChapterCount: 3 });
 });
 
-for (const width of [1440, 390]) test(`原文召回在 ${width}px 独立配置模型、章节数量和作品继承`, async ({ page }, testInfo) => {
+for (const width of [1440, 390]) test(`章节架构在 ${width}px 独立配置模型、章节数量和作品继承`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-  const { project, settings } = await openProjectSettings(page, `原文召回设置 ${width}`);
-  await settings.getByRole('tab', { name: '原文召回', exact: true }).click();
-  const count = settings.getByLabel('最多召回章节数', { exact: true });
-  const model = settings.getByLabel('原文召回模型名称', { exact: true });
+  const { project, settings } = await openProjectSettings(page, `章节架构设置 ${width}`);
+  await settings.getByRole('tab', { name: '章节架构', exact: true }).click();
+  const count = settings.getByLabel('最多额外参考章数', { exact: true });
+  const model = settings.getByLabel('章节架构模型名称', { exact: true });
   await expect(count).toHaveValue('5'); await expect(count).toBeDisabled();
-  await settings.getByRole('button', { name: '原文召回单独设置', exact: true }).click();
+  await settings.getByRole('button', { name: '章节架构单独设置', exact: true }).click();
   await count.fill('101');
   await settings.getByRole('tab', { name: '正文写作', exact: true }).click();
   await settings.getByRole('button', { name: '保存设置', exact: true }).click();
-  await expect(settings.getByRole('tab', { name: '原文召回', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(settings.getByRole('tab', { name: '章节架构', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(count).toBeFocused();
-  await count.fill('0'); await model.fill(`recall-${width}`);
+  await count.fill('0'); await model.fill(`architecture-${width}`);
   await settings.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(settings.getByRole('status')).toContainText('作品设置已保存');
   let stored = await (await page.request.get(`/api/projects/${project.id}/settings`)).json();
-  expect(stored.overrides.tasks.recall).toMatchObject({ providerId: 'project-e2e', model: `recall-${width}`, recall: { maxChapters: 0 } });
-  expect((await (await page.request.get('/api/settings')).json()).taskSettings.recall.maxChapters).toBe(5);
+  expect(stored.overrides.tasks.architecture).toMatchObject({ providerId: 'project-e2e', model: `architecture-${width}`, architecture: { maxChapters: 0 } });
+  expect((await (await page.request.get('/api/settings')).json()).taskSettings.architecture.maxChapters).toBe(5);
   await settings.getByRole('button', { name: '返回作品', exact: true }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await settings.getByRole('button', { name: '作品设置', exact: true }).click();
-  await settings.getByRole('tab', { name: '原文召回', exact: true }).click();
-  await expect(count).toHaveValue('0'); await expect(model).toHaveValue(`recall-${width}`);
-  await count.fill('7'); await settings.getByLabel('原文召回供应商', { exact: true }).selectOption('');
+  await settings.getByRole('tab', { name: '章节架构', exact: true }).click();
+  await expect(count).toHaveValue('0'); await expect(model).toHaveValue(`architecture-${width}`);
+  await count.fill('7'); await settings.getByLabel('章节架构供应商', { exact: true }).selectOption('');
   await settings.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(settings.getByRole('status')).toContainText('作品设置已保存');
   stored = await (await page.request.get(`/api/projects/${project.id}/settings`)).json();
-  expect(stored.overrides.tasks.recall).toMatchObject({ providerId: '', model: '', recall: { maxChapters: 7 } });
+  expect(stored.overrides.tasks.architecture).toMatchObject({ providerId: '', model: '', architecture: { maxChapters: 7 } });
   expect(await settings.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBeTruthy();
   await count.evaluate(element => element.scrollIntoView({ block: 'center' }));
-  await page.screenshot({ path: testInfo.outputPath(`writing-recall-settings-${width}.png`), animations: 'disabled' });
-  await settings.getByRole('button', { name: '原文召回恢复继承全局', exact: true }).click();
-  await expect(count).toHaveValue('5'); await expect(model).toHaveValue('global-recall');
+  await page.screenshot({ path: testInfo.outputPath(`writing-architecture-settings-${width}.png`), animations: 'disabled' });
+  await settings.getByRole('button', { name: '章节架构恢复继承全局', exact: true }).click();
+  await expect(count).toHaveValue('5'); await expect(model).toHaveValue('global-architecture');
   await expect(count).toBeDisabled();
   await settings.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(settings.getByRole('status')).toContainText('作品设置已保存');
   expect((await (await page.request.get(`/api/projects/${project.id}/settings`)).json()).overrides.tasks).toBeUndefined();
 });
 
-test('原文召回提示词可在作品中编排，预览跟随召回或正文模型的协议', async ({ page }) => {
+test('章节架构提示词可在作品中编排，预览跟随架构或正文模型的协议', async ({ page }) => {
   const global = await (await page.request.get('/api/settings')).json() as Settings;
-  global.providers.push({ id: 'recall-preview', name: '召回预览', protocol: 'gemini', baseUrl: mockUrl });
-  global.recallProviderId = 'recall-preview';
+  global.providers.push({ id: 'architecture-preview', name: '召回预览', protocol: 'gemini', baseUrl: mockUrl });
+  global.architectureProviderId = 'architecture-preview';
   expect((await page.request.put('/api/settings', { data: global })).ok()).toBeTruthy();
   const { project, settings } = await openProjectSettings(page, '作品召回编排');
   const prompts = settings.getByRole('button', { name: '提示词编排', exact: true });
-  const recall = settings.getByRole('tab', { name: '原文召回', exact: true });
+  const architecture = settings.getByRole('tab', { name: '章节架构', exact: true });
   await prompts.click();
   await settings.getByRole('button', { name: '提示词编排单独设置', exact: true }).click();
-  await recall.click();
+  await architecture.click();
   const framework = settings.getByLabel('搭配通用预设', { exact: true });
   await expect(framework).toHaveValue('follow');
   const protocol = settings.getByLabel('预览接口协议', { exact: true }).locator('option:checked');
@@ -345,19 +345,19 @@ test('原文召回提示词可在作品中编排，预览跟随召回或正文�
   const wire = settings.getByLabel('完整提示词请求', { exact: true });
   for (const part of ['systemInstruction', '优先寻找船长的第一次出场', '船长的来信', 'chapterKeys', 'emit_complete_text']) await expect(wire).toContainText(part);
   await settings.getByRole('button', { name: '任务模型', exact: true }).click();
-  await recall.click();
-  await settings.getByRole('button', { name: '原文召回单独设置', exact: true }).click();
-  await settings.getByLabel('原文召回供应商', { exact: true }).selectOption('');
-  await settings.getByLabel('最多召回章节数', { exact: true }).fill('2');
-  await prompts.click(); await recall.click();
+  await architecture.click();
+  await settings.getByRole('button', { name: '章节架构单独设置', exact: true }).click();
+  await settings.getByLabel('章节架构供应商', { exact: true }).selectOption('');
+  await settings.getByLabel('最多额外参考章数', { exact: true }).fill('2');
+  await prompts.click(); await architecture.click();
   await expect(protocol).toHaveText('跟随任务模型（OpenAI Chat）');
-  await expect(settings.getByLabel('提示词编译预览', { exact: true })).toContainText('最多 2 章');
+  await expect(settings.getByLabel('提示词编译预览', { exact: true })).toContainText('最多 2 个');
   await settings.getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(settings.getByRole('status')).toContainText('作品设置已保存');
   const stored = await (await page.request.get(`/api/projects/${project.id}/settings`)).json();
-  expect(stored.overrides.promptTemplates.presets.recall[0]).toMatchObject({ generalPresetId: 'general-neutral-v2' });
-  expect(stored.overrides.promptTemplates.presets.recall[0].blocks[0].content).toContain('优先寻找船长的第一次出场');
-  expect(stored.global.promptTemplates.presets.recall[0]).not.toHaveProperty('generalPresetId');
+  expect(stored.overrides.promptTemplates.presets.architecture[0]).toMatchObject({ generalPresetId: 'general-neutral-v2' });
+  expect(stored.overrides.promptTemplates.presets.architecture[0].blocks[0].content).toContain('优先寻找船长的第一次出场');
+  expect(stored.global.promptTemplates.presets.architecture[0]).not.toHaveProperty('generalPresetId');
 });
 
 test('作品提示词覆盖参与完整预览，切换范围保护草稿且不修改全局预设', async ({ page }) => {

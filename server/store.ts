@@ -166,7 +166,7 @@ export class Store {
       AND json_extract(data,'$.kind')='tool' AND json_extract(data,'$.name')<>''
       AND json_extract(data,'$.status') IN ('completed','failed') AND json_type(data,'$.result') IS NOT NULL LIMIT 1`).get(jobId));
   }
-  clearWritingActivities(jobId: string) { this.db.prepare('DELETE FROM job_writing_activities WHERE job_id=?').run(jobId); }
+  clearWritingActivities(jobId: string) { this.db.prepare("DELETE FROM job_writing_activities WHERE job_id=? AND activity_id NOT LIKE 'architecture:%'").run(jobId); }
   recordWritingActivity(jobId: string, event: ModelActivityEvent, redact?: (text: string) => string, attemptStart = 0): WritingActivity | undefined {
     const row = this.db.prepare('SELECT data FROM job_writing_activities WHERE job_id=? AND activity_id=?').get(jobId, event.id);
     const previous = row ? parse<WritingActivity>(row.data) : undefined; let activity: WritingActivity;

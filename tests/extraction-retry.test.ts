@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { Store } from '../server/store.js';
 import { ModelOutputError, parseStructuredText } from '../server/providers.js';
@@ -32,7 +33,7 @@ function models(response: (request: ModelRequest) => string | Promise<string>): 
 function harness(model: TextModels, settings = config(), text: string | null = '记录员检查设备。') {
   const store = new Store(mkdtempSync(join(tmpdir(), 'novel-extraction-retry-'))); const project = store.createProject({ title: '重试测试' });
   if (text) store.saveChapter(project.mainBranchId, { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, title: '检查', text });
-  const engine = new StoryEngine(store, () => settings, model); cleanup.push({ engine, store }); engine.start();
+  const engine = new StoryEngine(store, () => settings, withArchitecture(model)); cleanup.push({ engine, store }); engine.start();
   return { store, project, engine, settings };
 }
 const getJob = (engine: StoryEngine, id: string) => engine.listJobs().find(job => job.id === id)!;

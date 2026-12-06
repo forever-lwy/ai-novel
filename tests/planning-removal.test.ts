@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { buildApp } from '../server/app.js';
 import { buildWritingContext } from '../server/writing-context.js';
@@ -15,13 +16,13 @@ import type { Job, Settings } from '../shared/types.js';
 const stores: Store[]=[]; const engines: StoryEngine[]=[]; const apps: Awaited<ReturnType<typeof buildApp>>[]=[];
 afterEach(async()=>{for(const ctx of apps.splice(0))await ctx.app.close();for(const engine of engines.splice(0))await engine.close();for(const store of stores.splice(0))store.close();});
 const settings:Settings={providers:[{id:'local',name:'mock',protocol:'openai-chat',baseUrl:'http://unused.invalid',model:'mock',maxOutputTokens:1024,contextTokens:64000}],writingProviderId:'local',planningProviderId:'local',extractionProviderId:'local',taskSettings:{extraction:{autoRetry:false,maxRetries:0,retryDelayMs:0},planning:{enabled:true,mode:'tool'}}};
-function fixture(){const store=new Store(mkdtempSync(join(tmpdir(),'novel-planning-removed-')));stores.push(store);const project=store.createProject({title:'移除规划验证'});const models:TextModels={generateText:vi.fn(async()=>({text:'旅人走进港口。',inputTokens:3,outputTokens:4})),generateStructured:vi.fn(async(_provider,_request,validate)=>({value:validate({summary:'旅人抵达港口。',entities:[],relations:[],foreshadows:[]}),inputTokens:2,outputTokens:3}))};const engine=new StoryEngine(store,()=>settings,models);engines.push(engine);return {store,project,models,engine};}
+function fixture(){const store=new Store(mkdtempSync(join(tmpdir(),'novel-planning-removed-')));stores.push(store);const project=store.createProject({title:'移除规划验证'});const models:TextModels={generateText:vi.fn(async()=>({text:'旅人走进港口。',inputTokens:3,outputTokens:4})),generateStructured:vi.fn(async(_provider,_request,validate)=>({value:validate({summary:'旅人抵达港口。',entities:[],relations:[],foreshadows:[]}),inputTokens:2,outputTokens:3}))};const engine=new StoryEngine(store,()=>settings,withArchitecture(models));engines.push(engine);return {store,project,models,engine};}
 const persist=(store:Store,job:Job)=>store.db.prepare('INSERT INTO jobs(id,branch_id,project_id,status,data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data').run(job.id,job.branchId,job.projectId,job.status,JSON.stringify(job));
 async function until(test:()=>boolean){for(let i=0;i<1000;i++){if(test())return;await new Promise(resolve=>setTimeout(resolve,5));}throw new Error('等待移除规划验证超时');}
 
 describe('three-task prompts without plot planning',()=>{
   it('keeps only transport protection in general and restores the exact original writing rules in the task',()=>{
-    const templates=withDramatronPresets();expect(promptTasks).toEqual(['writing','extraction','compression','image','recall','authorStyle','chapterNaming','chapterTitles','chapterRule','imagePlacement']);expect(templates.presets.planning).toBeUndefined();
+    const templates=withDramatronPresets();expect(promptTasks).toEqual(['architecture','writing','extraction','compression','image','authorStyle','chapterNaming','chapterTitles','chapterRule','imagePlacement']);expect(templates.presets.planning).toBeUndefined();
     expect(templates.general!.presets[0].blocks.map(block=>block.id)).toEqual(['snow','clear','snow-ack','task-slot','cot-three','cot-single','defense-laoda','defense-normal','continue']);
     const general=templates.general!.presets[0].blocks.filter(block=>block.feature!=='snow').map(block=>block.content).join('\n');
     for(const marker of [BASE_SYSTEM,'DEEPMIND','<char_guide>','日式视觉小说','文风基调','墨守成规','小说作者助手'])expect(general).not.toContain(marker);
@@ -38,7 +39,7 @@ describe('three-task prompts without plot planning',()=>{
     engine.start();const job=engine.enqueue(project.mainBranchId,'generate',{title:'新章节',baseRevisionId:store.getBranch(project.mainBranchId).revisionId,mode:'original',instruction:'继续'});
     await until(()=>engine.listJobs().find(item=>item.id===job.id)?.status==='completed'&&store.state(project.mainBranchId).chapters[0]?.status==='ready');
     expect(models.generateText).toHaveBeenCalledTimes(1);expect(models.generateStructured).toHaveBeenCalledTimes(1);
-    const request=vi.mocked(models.generateText).mock.calls[0][1];expect(request.tools?.some(tool=>tool.name==='update_plot_plan')).toBe(false);expect(JSON.stringify(request.messages)).not.toContain('LEGACY_PLAN_MARKER');expect(engine.listOutputs(job.id).map(output=>output.stage)).toEqual(['writing']);
+    const request=vi.mocked(models.generateText).mock.calls[0][1];expect(request.tools?.some(tool=>tool.name==='update_plot_plan')).toBe(false);expect(JSON.stringify(request.messages)).not.toContain('LEGACY_PLAN_MARKER');expect(engine.listOutputs(job.id).map(output=>output.stage)).toEqual(['writing','architecture']);
     expect(store.state(project.mainBranchId).outline.fine).toEqual(before.outline.fine);expect(()=>engine.enqueue(project.mainBranchId,'plan',{baseRevisionId:store.getBranch(project.mainBranchId).revisionId})).toThrow('已移除');
     expect(buildWritingContext({state:store.state(project.mainBranchId),chapterText:id=>store.chapter(project.mainBranchId,id).text}).variables.currentChapterPlan).toBeUndefined();
   });

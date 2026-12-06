@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../server/app.js';
 import { Store, readBackupStates } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { buildWritingContext } from '../server/writing-context.js';
 import { defaultPromptTemplates } from '../shared/prompt-templates.js';
@@ -70,7 +71,7 @@ describe('editable versioned novel premise', () => {
     }
     const settings: Settings = { providers: [{ id: 'mock', name: '本地模拟', protocol: 'openai-chat', baseUrl: 'http://unused.invalid', model: 'fixture', maxOutputTokens: 1024, contextTokens: 64000 }], writingProviderId: 'mock', planningProviderId: 'mock', extractionProviderId: 'mock', promptTemplates: templates };
     const models: TextModels = { generateText: vi.fn(async () => ({ text: '旅人来到桥边。', inputTokens: 2, outputTokens: 3 })), generateStructured: vi.fn(async (_provider, _request, validate) => ({ value: validate(extraction()), inputTokens: 2, outputTokens: 3 })) };
-    const engine = new StoryEngine(store, () => settings, models); engines.push(engine); engine.start();
+    const engine = new StoryEngine(store, () => settings, withArchitecture(models)); engines.push(engine); engine.start();
     const writing = engine.enqueue(branchId, 'generate', { baseRevisionId: view.branch.revisionId, title: '下一章', mode: 'original', instruction: '继续' });
     expect((await terminal(engine, writing.id)).status).toBe('completed');
     const extractionJob = engine.listJobs(project.id).find(job => job.kind === 'extract')!; expect((await terminal(engine, extractionJob.id)).status).toBe('completed');
@@ -101,7 +102,7 @@ describe('editable versioned novel premise', () => {
     expect(JSON.parse(context.variables.storyMaterials)).toMatchObject({ premise: '新设定标记', worldview: '作者独立世界观', locked: '作者独立规则' });
     const settings: Settings = { providers: [{ id: 'mock', name: '本地模拟', protocol: 'openai-chat', baseUrl: 'http://unused.invalid', model: 'fixture', maxOutputTokens: 1024, contextTokens: 64000 }], writingProviderId: 'mock', planningProviderId: 'mock', extractionProviderId: 'mock', promptTemplates: defaultPromptTemplates() };
     const models: TextModels = { generateText: vi.fn(async () => ({ text: '旅人来到桥边。', inputTokens: 2, outputTokens: 3 })), generateStructured: vi.fn(async (_provider, _request, validate) => ({ value: validate(extraction()), inputTokens: 2, outputTokens: 3 })) };
-    const engine = new StoryEngine(store, () => settings, models); engines.push(engine); engine.start();
+    const engine = new StoryEngine(store, () => settings, withArchitecture(models)); engines.push(engine); engine.start();
     const writing = engine.enqueue(branchId, 'generate', { baseRevisionId: changed.branch.revisionId, title: '下一章', mode: 'original', instruction: '继续' });
     expect((await terminal(engine, writing.id)).status).toBe('completed');
     const request = vi.mocked(models.generateText).mock.calls[0][1];

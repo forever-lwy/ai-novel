@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { OutputValidationError, Store } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import type { Entity, ExtractionResult, Job, ModelRequest, PlanningResult, Settings } from '../shared/types.js';
 
@@ -27,7 +28,7 @@ function models(extract?: (request: ModelRequest) => Promise<ExtractionResult>, 
     generateStructured: vi.fn(async (_config, request, validate) => ({ value: validate(request.system.includes('只规划尚未发生的剧情') ? plan() : await (extract?.(request) ?? Promise.resolve(emptyExtraction()))), inputTokens: 10, outputTokens: 20 })) as TextModels['generateStructured'],
   };
 }
-function engineFor(store: Store, model: TextModels, config = settings()) { const engine = new StoryEngine(store, () => config, model); engines.push(engine); engine.start(); return engine; }
+function engineFor(store: Store, model: TextModels, config = settings()) { const engine = new StoryEngine(store, () => config, withArchitecture(model)); engines.push(engine); engine.start(); return engine; }
 async function until<T>(read: () => T, predicate: (value: T) => boolean, timeout = 4000): Promise<T> {
   const deadline = Date.now() + timeout;
   for (;;) { const value = read(); if (predicate(value)) return value; if (Date.now() > deadline) throw new Error(`等待状态超时：${JSON.stringify(value)}`); await new Promise(r => setTimeout(r, 5)); }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { CapturedModelResponse, ExtractionResult, GenerateInput, ImageSettings, Job, JobKind, ModelActivityEvent, ModelOutputDetail, ModelOutputRecord, ModelOutputSummary, ModelRequest, OutputIssue, OutputStage, ProviderConfig, Settings, StoryState, WritingActivity, WritingEvent, PromptTask } from '../shared/types.js';
+import type { CapturedModelResponse, ExtractionResult, GenerateInput, ImageSettings, Job, JobKind, ModelActivityEvent, ModelOutputDetail, ModelOutputRecord, ModelOutputSummary, ModelRequest, OutputIssue, OutputStage, ProviderConfig, ModelRole, Settings, StoryState, WritingActivity, WritingEvent, PromptTask } from '../shared/types.js';
 import { normalizeModelSettings, resolveModelConfig } from '../shared/model-settings.js';
 import { normalizeTaskSettings } from '../shared/task-settings.js';
 import { compileTaskPrompt, imageDeliveryPrompts, normalizePromptTemplates } from '../shared/prompt-templates.js';
@@ -8,14 +8,13 @@ import { writingResponseTool } from '../shared/writing-output.js';
 import type { PromptRuntime, PromptPreviewInput, PromptPreviewResult } from '../shared/prompt-runtime.js';
 import { emptyState } from '../shared/types.js';
 import { generateStructured, generateText, buildRequestSnapshot, estimateModelRequestInputTokens, ModelOutputError, ModelInteractionPause, ModelChapterComplete, parseStructuredText, redactModelPayload, unwrapModelOutput, validateProviderOptions } from './providers.js';
-import { normalizeChapterWords, chapterBudgetReached } from '../shared/rpg-chapter.js';
+import { normalizeChapterWords, chapterBudgetReached, chapterBudgetInstruction } from '../shared/rpg-chapter.js';
 import { HttpError, OutputValidationError, Store, rpgSetupSchema, rpgChoiceSchema } from './store.js';
 import { extractionContext, normalizeExtraction, splitExtractionBlocks as splitBlocks } from './extraction.js';
 import { buildWritingContext } from './writing-context.js';
 import { resolveWritingAuthor } from './authors.js';
 import { formatWritingAuthor, type WritingAuthor } from '../shared/author-style.js';
-import { parseRecallSelection, recallCandidates, recallCatalog, writingRecallSchema, writingReferences, type RewriteSource, type WritingRecall } from './writing-recall.js';
-import { hasReturnedToolResult, recoverWritingConversation } from './writing-recovery.js';
+import { architectureResearch, chapterCatalog, hasReturnedToolResult, parseArchitecture, savedArchitecture, writingReferences, type RewriteSource } from './writing-architecture.js';
 import { chapterNamingRequest, parseGeneratedChapterTitle } from './chapter-naming.js';
 import type { ImageService } from './images.js';
 import type { ExtensionService } from './extensions.js';
@@ -156,6 +155,7 @@ export class StoryEngine {
   listOutputs(jobId: string): ModelOutputSummary[] { this.get(jobId); return this.store.outputs.list(jobId); }
   private output(jobId: string, outputId: string): ModelOutputRecord { this.get(jobId); const output = this.store.outputs.get(outputId); if (!output || output.jobId !== jobId) throw new HttpError('模型输出不存在', 404); return output; }
   private outputBlocker(job: Job, output: ModelOutputRecord): string | undefined {
+    if (output.stage === 'architecture') return '本轮架构输出仅供查看，完成的指引会交给正式写作';
     if (output.stage === 'recall') return '原文召回记录供查看；需要重新选择时请重试写作任务';
     if (output.stage === 'image-placement') return '插画定位记录供查看；需要重新匹配时请重试独立定位任务';
     if (output.status === 'applied') return '此输出已经应用，不能重复应用';
@@ -196,6 +196,7 @@ export class StoryEngine {
   private redact(text: string): string { return redactModelPayload(text, [...this.getSettings().providers.flatMap(config => config.apiKey ? [config.apiKey] : []), ...(this.extensions?.secrets() ?? [])]); }
   importOutput(jobId: string, text: string): ModelOutputRecord {
     if (this.get(jobId).kind === 'image-placement') throw new HttpError('插画定位输出仅供查看，请重试独立定位任务', 409);
+    if (this.get(jobId).payload.pendingStage === 'architecture') throw new HttpError('架构输出仅供查看，请继续架构任务', 409);
     if (this.get(jobId).payload.pendingStage === 'recall') throw new HttpError('原文召回输出仅供查看，请重试写作任务', 409);
     const job = this.get(jobId); if (job.payload.purpose !== 'compress-summary' && (job.kind === 'plan' || job.payload.generatedChapterId && job.payload.pendingStage === 'planning')) throw new HttpError('剧情规划功能已移除，历史输出仅供查看', 410); if (!['failed', 'paused'].includes(job.status) || this.controllers.has(job.id)) throw new HttpError('仅可为已暂停或失败且请求已结束的任务导入输出', 409);
     this.store.assertVersion(job.branchId, job.baseRevisionId);
@@ -286,9 +287,10 @@ export class StoryEngine {
     const rpgDraft = (job.payload.rpgContinuation as ModelToolContinuation | undefined)?.text;
     const interrupted = job.kind === 'generate' && !job.payload.generatedChapterId && !pendingChoice && ['paused', 'failed'].includes(job.status);
     const canResumeDraft = interrupted && Boolean((draft ?? this.writingDraft(job.id)).trim() || typeof rpgDraft === 'string' && rpgDraft.trim());
-    const canResumeTools = interrupted && (job.payload.mode === 'rpg' ? Boolean(job.payload.rpgContinuation) : this.store.hasWritingToolResults(job.id));
+    const canResumeTools = interrupted && (Boolean(job.payload.rpgContinuation) || this.store.hasWritingToolResults(job.id));
+    const canResumeArchitecture = interrupted && (job.payload.writingArchitecture as { turnId?: string } | undefined)?.turnId === ((job.payload.rpgChoiceAnswer as { choiceId?: string } | undefined)?.choiceId ?? 'initial');
     return {
-      ...job, ...(canResumeDraft ? { canResumeDraft } : {}), ...(canResumeTools ? { canResumeTools } : {}), pendingChoice,
+      ...job, ...(canResumeArchitecture ? { canResumeArchitecture } : {}), ...(canResumeDraft ? { canResumeDraft } : {}), ...(canResumeTools ? { canResumeTools } : {}), pendingChoice,
       chapterStartChoiceId: (job.payload.rpgChapterAnswer as { choiceId?: string } | undefined)?.choiceId,
       usageEstimated: Boolean(job.payload.usageEstimated), generatedChapterId: job.payload.generatedChapterId as string | undefined,
       title: job.payload.title as string | undefined,
@@ -310,9 +312,10 @@ export class StoryEngine {
     return () => { listeners.delete(listener); if (!listeners.size) this.writingListeners.delete(jobId); };
   }
   private emitWriting(jobId: string, event: WritingEvent) { for (const listener of this.writingListeners.get(jobId) ?? []) listener(event); }
-  private writingActivity(jobId: string, event: ModelActivityEvent, signal: AbortSignal, attemptStart: number) {
+  private writingActivity(jobId: string, event: ModelActivityEvent, signal: AbortSignal, attemptStart: number, scope?: string) {
     const job = this.live(jobId, signal);
-    const id = job.payload.writingActivityScope ? `${job.payload.writingActivityScope}:${event.id}` : event.id;
+    const prefix = scope ?? job.payload.writingActivityScope;
+    const id = prefix ? `${prefix}:${event.id}` : event.id;
     const safeEvent = JSON.parse(this.redact(JSON.stringify({ ...event, id }))) as ModelActivityEvent;
     const activity = this.store.recordWritingActivity(jobId, safeEvent, json => this.redact(json), attemptStart);
     if (activity) this.emitWriting(jobId, { type: 'activity', activity });
@@ -470,6 +473,23 @@ export class StoryEngine {
     this.assertRpgProvider(job);
     const answer = this.choiceAnswer(choice, input);
     if (this.jobsInternal(undefined, true).some(other => other.kind !== 'image-placement' && job.kind !== 'image-placement' && other.id !== job.id && other.branchId === job.branchId)) throw new HttpError('故事线已有其他任务', 409);
+    const legacy = job.payload.rpgWritingOnly ? undefined : job.payload.rpgContinuation as ModelToolContinuation | undefined;
+    if (legacy?.pending) {
+      // Finish any other questions from an old parallel batch locally before starting a tool-free writer.
+      const start = Number(job.payload.legacyQuestionIndex ?? legacy.pending.nextIndex) + 1;
+      for (const [index, call] of legacy.pending.calls.entries()) {
+        if (index < start || call.name !== 'ask_user') continue;
+        let args: unknown;
+        try { args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments; } catch { continue; }
+        const next = rpgChoiceSchema.safeParse(args);
+        if (!next.success) continue;
+        const decisions = (job.payload.legacyPlayerDecisions ?? []) as unknown[];
+        job.payload.legacyPlayerDecisions = [...decisions, { question: choice.question, ...answer }];
+        job.payload.legacyQuestionIndex = index;
+        job.payload.rpgChoice = { id: randomUUID(), ...next.data }; this.save(job);
+        return this.publicJob(job);
+      }
+    }
     job.payload.rpgChoiceAnswer = answer;
     job.status = 'queued'; job.error = undefined; job.message = '已保存选择，等待继续剧情'; this.save(job);
     queueMicrotask(() => this.pump()); return this.publicJob(job);
@@ -498,10 +518,11 @@ export class StoryEngine {
     if (job.kind === 'image-placement') this.assertPlacementCurrent(job); else this.store.assertVersion(job.branchId, job.baseRevisionId);
     return job;
   }
-  private provider(role: 'writing' | 'planning' | 'extraction' | 'recall', projectId: string): ProviderConfig {
+  private provider(role: ModelRole, projectId: string): ProviderConfig {
     const settings = normalizeModelSettings(this.getSettings(projectId)); const providerId = settings[`${role}ProviderId`]; const config = settings.providers.find(p => p.id === providerId);
-    if (role === 'recall' && !providerId) return this.provider('writing', projectId);
-    const task = role === 'writing' ? '写作' : role === 'planning' ? '摘要压缩' : role === 'recall' ? '原文召回' : '资料提取';
+    if (role === 'architecture' && !providerId) return this.provider('writing', projectId);
+    if (role === 'imagePlacement' && !providerId) return this.provider('extraction', projectId);
+    const task = role === 'writing' ? '写作' : role === 'planning' ? '摘要压缩' : role === 'architecture' ? '章节架构' : role === 'imagePlacement' ? 'CG 匹配' : '资料提取';
     if (!config) throw new HttpError(`请先在供应商配置中选择${task}供应商`);
     const model = (settings[`${role}Model`] ?? config.model ?? '').trim();
     if (!model) throw new HttpError(`请先为${task}任务选择或填写模型名称`);
@@ -542,43 +563,78 @@ export class StoryEngine {
     }
     return reference && !(job.kind === 'generate' && job.payload.mode === 'original' && !reference.sourceIds?.length) ? this.store.originalReference(job.branchId, reference) : undefined;
   }
-  private async recallWriting(jobId: string, context: ReturnType<typeof buildWritingContext>, source: RewriteSource | undefined, signal: AbortSignal): Promise<PromptRuntime> {
-    let job = this.live(jobId);
-    let saved: WritingRecall;
-    if (job.payload.writingRecall) {
-      saved = writingRecallSchema.parse(job.payload.writingRecall);
-      if (saved.baseRevisionId !== job.baseRevisionId) throw new HttpError('原文召回所属的故事版本已经变化', 409);
-      parseRecallSelection({ chapterKeys: saved.chapterKeys }, context.recallChapters, saved.maxChapters);
-    } else {
-      const maxChapters = normalizeTaskSettings(this.getSettings(job.projectId).taskSettings).recall.maxChapters;
-      const candidates = recallCandidates(context.recallChapters, source);
-      let chapterKeys: string[] = [];
-      let recallOutput: ModelOutputRecord | undefined;
-      if (maxChapters > 0 && candidates.length) {
-        job.message = '正在召回写作需要的原文章节'; job.payload.pendingStage = 'recall'; this.save(job);
-        const provider = this.provider('recall', job.projectId);
-        const state = this.store.state(job.branchId);
-        const prompt = this.taskPrompt(job.projectId, 'recall', {
-          ...this.promptVariables(job, state), mode: String(job.payload.mode), maxWords: String(Number(job.payload.maxWords) || 2000),
-          contextText: context.variables.contextText, sourceText: writingReferences(source, []),
-          recallCandidates: recallCatalog(candidates), maxChapters: String(maxChapters),
-        }, { rpg: state.rpg, chapterAnswer: job.payload.rpgChapterAnswer ? JSON.stringify(job.payload.rpgChapterAnswer) : undefined });
-        const request = this.budget(job, provider, { ...prompt, signal });
-        const captured = await this.requestCaptured(jobId, 'recall', request, req => this.models.generateStructured(provider, req, value => parseRecallSelection(value, candidates, maxChapters)), result => JSON.stringify(result.value));
-        chapterKeys = captured.result.value.chapterKeys; recallOutput = captured.output;
-      }
-      job = this.live(jobId);
-      saved = { baseRevisionId: job.baseRevisionId, maxChapters, chapterKeys };
+  private async designChapter(jobId: string, context: ReturnType<typeof buildWritingContext>, source: RewriteSource | undefined, draft: string, signal: AbortSignal) {
+    let job = this.live(jobId, signal);
+    const turnId = (job.payload.rpgChoiceAnswer as { choiceId?: string } | undefined)?.choiceId ?? 'initial';
+    const previous = job.payload.writingArchitecture ? savedArchitecture.parse(job.payload.writingArchitecture) : undefined;
+    if (previous && previous.baseRevisionId !== job.baseRevisionId) throw new HttpError('已保存的大纲所属版本已经变化', 409);
+    let plan = previous;
+    if (!plan || plan.turnId !== turnId) {
+      job.message = '正在查阅资料、安排节拍并生成章节大纲'; job.payload.pendingStage = 'architecture'; this.save(job);
+      const state = this.store.state(job.branchId);
+      const provider = this.provider('architecture', job.projectId);
+      const settings = normalizeTaskSettings(this.getSettings(job.projectId).taskSettings).architecture;
+      const scope = `architecture:${turnId}:`;
+      const activities = this.store.listWritingActivities(jobId).filter(hasReturnedToolResult);
+      const earlier = activities.filter(activity => activity.id.startsWith(scope) || !previous && !activity.id.startsWith('architecture:'));
+      const loads = job.payload.architectureLoads as { turnId: string; entries: Record<string, string> } | undefined;
+      const extensions = this.extensions?.session(signal, loads?.turnId === turnId ? loads.entries : undefined);
+      const research = architectureResearch([...context.tools, ...(extensions?.tools ?? [])], earlier);
+      const illustrations = this.imageTools(jobId);
+      const available = context.referenceChapters.filter(chapter => !chapter.included && chapter.text !== source?.text);
+      const candidates = settings.maxChapters ? available : [];
+      const oldSelection = job.payload.writingRecall as { baseRevisionId?: string; chapterKeys?: string[] } | undefined;
+      if (oldSelection && oldSelection.baseRevisionId !== job.baseRevisionId) throw new HttpError('旧任务的参考资料已不属于当前起始版本', 409);
+      const oldChapters = Array.isArray(oldSelection?.chapterKeys)
+        ? available.filter(chapter => oldSelection.chapterKeys!.includes(chapter.key)) : [];
+      const answer = job.payload.rpgChoiceAnswer ? { question: (job.payload.rpgChoice as RpgChoice)?.question, answer: job.payload.rpgChoiceAnswer, priorAnswers: job.payload.legacyPlayerDecisions } : job.payload.rpgChapterAnswer;
+      const decisions = activities.filter(activity => activity.name === 'ask_user').map(activity => ({
+        question: activity.arguments?.question, answer: (activity.result as { text?: string } | undefined)?.text,
+      })).filter(item => item.answer);
+      const turnContext = [
+        decisions.length && `本章已确认的行动：\n${JSON.stringify(decisions)}`,
+        state.rpg && chapterBudgetInstruction(draft, normalizeChapterWords(job.payload.maxWords as number)),
+        previous && `本章上一轮大纲：\n${previous.outline}`,
+        draft && `本章已经写出的正文：\n${draft}`,
+        oldChapters.length && writingReferences(undefined, oldChapters),
+        research.returned.length && `本轮已完成的工具调用及结果，直接沿用：\n${JSON.stringify(research.returned)}`,
+        (job.payload.imageRequests as WritingImageRequest[] | undefined)?.length && `本章已登记的插画：\n${JSON.stringify(job.payload.imageRequests)}`,
+      ].filter(Boolean).join('\n\n');
+      const prompt = this.taskPrompt(job.projectId, 'architecture', {
+        ...this.promptVariables(job, state), ...context.variables, context: context.text, mode: String(job.payload.mode),
+        maxWords: String(normalizeChapterWords(job.payload.maxWords as number)), maxChapters: String(settings.maxChapters),
+        chapterCatalog: chapterCatalog(candidates), sourceText: [writingReferences(source, []), source?.selection && `本次待替换选段：\n${source.text.slice(source.selection.start, source.selection.end)}`].filter(Boolean).join('\n\n'), turnContext,
+      }, { rpg: state.rpg, chapterAnswer: answer ? JSON.stringify(answer) : undefined, extensionsCatalog: extensions?.catalog,
+        illustrations: { portrait: illustrations.tools.some(tool => tool.name === 'generate_character_portrait'), cg: illustrations.tools.some(tool => tool.name === 'generate_scene_cg') }, ...illustrations.materials });
+      const attempt = scope + randomUUID();
+      const request = this.budget(job, provider, { ...prompt, signal, tools: [...research.tools, ...illustrations.tools],
+        maxToolRounds: settings.maxToolRounds ?? (job.payload.mode === 'rpg' ? 24 : extensions?.tools.length ? 16 : 6), finalTurnOnly: true,
+        onActivity: event => {
+          if (extensions && event.type === 'tool_result' && event.name === 'load_extension') {
+            const fresh = this.live(jobId, signal);
+            fresh.payload.architectureLoads = { turnId, entries: extensions.loaded }; this.save(fresh, false);
+          }
+          this.writingActivity(jobId, event, signal, draft.length, attempt);
+        },
+      });
+      const { result, output } = await this.requestCaptured(jobId, 'architecture', request, req => this.models.generateStructured(provider, req, value => parseArchitecture(value, candidates, settings.maxChapters, research.materials)), result => JSON.stringify(result.value));
+      job = this.live(jobId, signal);
+      const { outline, chapterKeys, materialIds } = result.value;
+      plan = { baseRevisionId: job.baseRevisionId, turnId, outline: this.redact(outline), chapterKeys,
+        materials: materialIds.map(id => this.redact(research.materials.get(id)!)) };
       this.store.db.exec('BEGIN IMMEDIATE');
       try {
-        job.payload.writingRecall = saved; delete job.payload.pendingStage; this.save(job);
-        if (recallOutput) this.store.outputs.update(recallOutput.id, { status: 'applied' });
-        this.store.db.exec('COMMIT');
+        job.payload.writingArchitecture = plan; delete job.payload.architectureLoads; job.payload.pendingStage = 'writing'; this.save(job, false);
+        this.store.outputs.update(output.id, { status: 'applied' }); this.store.db.exec('COMMIT');
       } catch (error) { this.store.db.exec('ROLLBACK'); throw error; }
     }
-    const chaptersByKey = new Map(context.recallChapters.map(chapter => [chapter.key, chapter]));
-    const selected = saved.chapterKeys.map(key => chaptersByKey.get(key)!).filter(chapter => !chapter.included && chapter.text !== source?.text);
-    return { writingReferences: writingReferences(undefined, selected), rewriteSourceText: writingReferences(source, []), rewriteSourceContent: source?.text };
+    const byKey = new Map(context.referenceChapters.map(chapter => [chapter.key, chapter]));
+    const chapters = plan.chapterKeys.map(key => {
+      const chapter = byKey.get(key);
+      if (!chapter) throw new HttpError('大纲指定的参考原文已不在捕获版本中', 409);
+      return chapter;
+    }).filter(chapter => !chapter.included && chapter.text !== source?.text);
+    return { outline: plan.outline, references: [writingReferences(undefined, chapters), ...plan.materials].filter(Boolean).join('\n\n') };
   }
   private taskPrompt(projectId: string, task: PromptTask, variables: Record<string, string>, runtime: PromptRuntime = {}): ModelRequest {
     return compileTaskPrompt(this.getSettings(projectId).promptTemplates, task, variables, runtime);
@@ -586,15 +642,12 @@ export class StoryEngine {
   /** Read-only preview: uses actual prompt and tool builders, never executes a tool or reads a work. */
   previewPrompt(input: PromptPreviewInput): PromptPreviewResult {
     const { task, templates, variables, runtime, protocol } = input;
-    const extensions = task === 'writing' ? this.extensions?.session() : undefined;
-    const illustrations: { tools: ModelTool[]; materials?: Pick<PromptRuntime, 'illustrationSettings' | 'drawingStyle' | 'drawingGuidance'> } = task === 'writing' ? this.imageTools('', runtime.illustrations ?? { portrait: false, cg: false }, input.imageSettings) : { tools: [] };
+    const extensions = task === 'architecture' ? this.extensions?.session() : undefined;
+    const illustrations: { tools: ModelTool[]; materials?: Pick<PromptRuntime, 'illustrationSettings' | 'drawingStyle' | 'drawingGuidance'> } = task === 'architecture' ? this.imageTools('', runtime.illustrations ?? { portrait: false, cg: false }, input.imageSettings) : { tools: [] };
     const compiled = compileTaskPrompt(templates, task, variables, { ...runtime, extensionsCatalog: extensions?.catalog, ...illustrations.materials });
     const tools: ModelTool[] = [];
-    if (task === 'writing') tools.push(...buildWritingContext({ state: emptyState(), chapterText: () => '' }).tools);
-    if (task === 'writing') {
-      tools.push(...illustrations.tools);
-      if (variables.mode === 'rpg' && runtime.rpg) tools.push(...this.rpgTools('').tools);
-    }
+    if (task === 'architecture') tools.push(...buildWritingContext({ state: emptyState(), chapterText: () => '' }).tools, ...illustrations.tools);
+    if (task === 'writing' && variables.mode === 'rpg' && runtime.rpg) tools.push(...this.rpgTools('').tools);
     if (extensions) tools.push(...extensions.tools);
     const request: ModelRequest = { ...compiled, tools, ...(task === 'writing' && variables.mode === 'rpg' ? { chapterBudget: { targetWords: normalizeChapterWords(Number(variables.maxWords)) } } : {}) };
     const body = buildRequestSnapshot({ id: 'preview', name: '提示词预览', protocol, baseUrl: 'https://preview.invalid', model: 'preview-model', maxOutputTokens: 4096, contextTokens: 2000000 }, request).body;
@@ -622,7 +675,7 @@ export class StoryEngine {
     if (local) { job.status = completed ? 'completed' : 'paused'; job.error = undefined; }
     return (revisionId: string, branchId: string) => { this.checkpoint(job, payload, completed ? job.total : progress, local && !completed ? `${message}；已暂停，可点击继续` : message)(revisionId, branchId); this.store.outputs.update(output.id, { status: 'applied', error: undefined, issues: [] }); };
   }
-  private rpgTools(jobId: string): { tools: ModelTool[] } {
+  private rpgTools(jobId: string, design?: { outline: string; references: string }): { tools: ModelTool[] } {
     return { tools: [{
       name: 'ask_user', description: '提交问题和 2 至 6 个选项，暂停当前写作并接收用户回答。options 中每项包含唯一 id、label 和可选 description；返回用户选中的选项或自定义回答。',
       parameters: { type: 'object', properties: { question: { type: 'string', maxLength: 3000 }, options: { type: 'array', minItems: 2, maxItems: 6, items: { type: 'object', properties: { id: { type: 'string', maxLength: 100 }, label: { type: 'string', maxLength: 500 }, description: { type: 'string', maxLength: 2000 } }, required: ['id', 'label'], additionalProperties: false } } }, required: ['question', 'options'], additionalProperties: false },
@@ -633,7 +686,7 @@ export class StoryEngine {
         const pending = continuation?.pending; const call = pending?.calls[pending.nextIndex];
         if (!call || call.name !== 'ask_user') throw new HttpError('剧情选择缺少可恢复的工具上下文，请重新开始本段剧情', 409);
         const callKey = `${continuation!.round}:${pending!.nextIndex}:${call.id}`;
-        if (job.payload.rpgChoiceCallKey === callKey && job.payload.rpgChoiceAnswer) return { status: 'answered', ...(job.payload.rpgChoiceAnswer as Record<string, unknown>), message: '这是用户确认的选择。只按该选择继续剧情；下一个关键决定仍须询问用户。' };
+        if (job.payload.rpgChoiceCallKey === callKey && job.payload.rpgChoiceAnswer) return { status: 'answered', ...(job.payload.rpgChoiceAnswer as Record<string, unknown>), ...(design ? { chapterGuide: design.outline, writingReferences: design.references } : {}), message: '这是用户确认的选择。请按本轮架构指引和随附资料写下文。只按该选择继续剧情；下一个关键决定仍须询问用户。' };
         const choice: RpgChoice = { id: randomUUID(), ...parsed.data };
         job.payload.rpgChoice = choice; job.payload.rpgChoiceCallKey = callKey; delete job.payload.rpgChoiceAnswer;
         if (chapterBudgetReached(continuation!.text, normalizeChapterWords(job.payload.maxWords as number | undefined))) {
@@ -717,8 +770,8 @@ export class StoryEngine {
     });
     if (!ids.length) { job.status = 'completed'; job.progress = job.total; job.message = '插画位置已由作者指定或图片已移除，无需自动匹配'; this.save(job); return; }
     const scenes = ids.map(id => ({ id, sceneDescription: this.store.images.get(id)!.sceneDescription! }));
-    const provider = this.provider('extraction', job.projectId);
-    job.message = '正在根据场景描述匹配插画位置'; this.save(job);
+    const provider = this.provider('imagePlacement', job.projectId);
+    job.message = '正在根据场景描述匹配 CG 位置'; this.save(job);
     const request = this.budget(job, provider, { ...scenePlacementRequest(chapter.text, scenes, this.getSettings(job.projectId).promptTemplates), signal });
     const { result, output } = await this.requestCaptured(jobId, 'image-placement', request, req => this.models.generateStructured(provider, req, value => parseScenePlacements(value, ids, paragraphs.length)), result => JSON.stringify(result.value), chapterId);
     job = this.live(jobId);
@@ -1035,59 +1088,47 @@ export class StoryEngine {
         const original = job.payload.sourceChapterId && !input.regenerate ? this.store.db.prepare('SELECT data,text FROM chapter_texts WHERE id=?').get(String(job.payload.sourceChapterId)) : undefined;
         const selected = original ? input.selection ? String(original.text).slice(input.selection.start, input.selection.end) : String(original.text) : undefined;
         const rewriteSource: RewriteSource | undefined = original ? { chapterId: String(job.payload.sourceChapterId), title: String(job.payload.sourceChapterTitle ?? JSON.parse(String(original.data)).title), text: String(original.text), selection: input.selection } : undefined;
-        const continuation = input.mode === 'rpg' ? job.payload.rpgContinuation as ModelToolContinuation | undefined : undefined;
-        const extensions = this.extensions?.session(controller.signal, continuation?.extensionLoads);
+        const savedRpg = input.mode === 'rpg' ? job.payload.rpgContinuation as ModelToolContinuation | undefined : undefined;
+        // Old RPG conversations declared research and image tools. Start a fresh writing request with their draft and confirmed action.
+        const continuation = job.payload.rpgWritingOnly ? savedRpg : undefined;
         const recovery = job.payload.writingRecovery;
-        const previousTools = recovery === 'resume' && input.mode !== 'rpg' ? this.store.listWritingActivities(jobId).filter(hasReturnedToolResult) : [];
-        const previousOutput = previousTools.length && typeof job.payload.lastOutputId === 'string' ? this.store.outputs.get(job.payload.lastOutputId) : undefined;
-        const draft = continuation && recovery !== 'retry' ? this.restoreRpgDraft(jobId, continuation, controller.signal)
-          : recovery === 'resume' ? this.writingDraft(jobId) : '';
-        const resumeDraft = recovery === 'resume' && draft.trim() ? this.redact(draft) : undefined;
+        const savedDraft = savedRpg ? this.restoreRpgDraft(jobId, savedRpg, controller.signal) : this.writingDraft(jobId);
+        const draft = savedRpg && recovery === 'retry' ? savedRpg.text : recovery === 'retry' ? savedDraft.slice(0, Number(job.payload.rpgTurnStart ?? 0)) : savedDraft;
+        const resumeDraft = draft.trim() && (recovery === 'resume' || !continuation) ? this.redact(draft) : undefined;
+        if (recovery === 'retry' && draft !== savedDraft) this.store.db.prepare('UPDATE job_writing_drafts SET text=? WHERE job_id=?').run(draft, jobId);
+        if (recovery && continuation) job.payload.rpgChargedUsage = { inputTokens: continuation.inputTokens, outputTokens: continuation.outputTokens };
         delete job.payload.writingRecovery;
-        if (recovery && continuation) {
-          job.payload.rpgChargedUsage = { inputTokens: continuation.inputTokens, outputTokens: continuation.outputTokens };
-        }
-        const keepProgress = Boolean(resumeDraft || previousTools.length);
-        if (!keepProgress && (!continuation || recovery)) {
-          if (!continuation) { this.store.clearWritingActivities(job.id); delete job.payload.writingActivityScope; }
-          this.store.db.prepare('INSERT INTO job_writing_drafts VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET text=excluded.text').run(job.id, continuation?.text ?? '');
-        }
+        job.payload.imageStartingEntityIds ??= state.entities.map(entity => entity.id);
+        job.payload.imageRequests ??= [];
         this.save(job, false);
-        const references = continuation ? undefined : previousTools.length && !job.payload.writingRecall
-          ? { rewriteSourceText: writingReferences(rewriteSource, []), rewriteSourceContent: rewriteSource?.text }
-          : await this.recallWriting(jobId, context, rewriteSource, controller.signal);
-        job = this.live(jobId);
+        const design = await this.designChapter(jobId, context, rewriteSource, this.redact(draft), controller.signal);
+        job = this.live(jobId, controller.signal);
+        if (recovery === 'retry' && input.mode !== 'rpg') {
+          this.store.clearWritingActivities(jobId);
+          delete job.payload.writingActivityScope;
+        }
         this.emitWriting(job.id, this.writingSnapshot(job.id));
-        job.message = resumeDraft ? '正在从草稿末尾继续生成' : previousTools.length || recovery === 'resume' && continuation ? '正在沿用已完成的工具结果继续写作' : '正在流式生成正文'; this.save(job);
-        if (!continuation && !keepProgress) { job.payload.imageStartingEntityIds = state.entities.map(entity => entity.id); job.payload.imageRequests = []; delete job.payload.pendingPlotPlan; this.save(job); }
-        const illustrations = this.imageTools(jobId);
-        const rpg = input.mode === 'rpg' && state.rpg ? this.rpgTools(jobId) : { tools: [] };
+        job.message = draft ? '正在依据本轮大纲从正文末尾续写' : '正在依据大纲流式生成正文';
+        if (savedRpg && !continuation) {
+          delete job.payload.rpgContinuation; delete job.payload.rpgChargedUsage;
+          job.payload.rpgTurnStart = savedRpg.text.length;
+        }
+        this.save(job);
+        const rpg = input.mode === 'rpg' && state.rpg ? this.rpgTools(jobId, design) : { tools: [] };
+        const answer = job.payload.rpgChoiceAnswer ? { question: (job.payload.rpgChoice as RpgChoice)?.question, answer: job.payload.rpgChoiceAnswer, priorAnswers: job.payload.legacyPlayerDecisions } : job.payload.rpgChapterAnswer;
         const prompt: ModelRequest = continuation ? { system: '', prompt: '', writingOutputMode: continuation.writingOutputMode } : this.taskPrompt(job.projectId, 'writing', {
-          ...this.promptVariables(job, state), ...context.variables, context: context.text, mode: input.mode,
+          ...this.promptVariables(job, state), ...context.variables, context: context.text, mode: input.mode, chapterGuide: design.outline,
           ...(job.payload.writingAuthor ? { authorStyle: formatWritingAuthor(job.payload.writingAuthor as WritingAuthor) } : {}),
           maxWords: String(Math.min(20000, Math.max(100, Number(input.maxWords) || 2000))), sourceText: selected ?? '',
           writingTarget: selected ? `${input.selection ? '选定片段' : '目标章节'}：\n${selected}` : state.chapters.length ? '续写下一章' : '新故事首章',
-        }, { ...references, writingTargetType: selected ? input.selection ? 'selection' : 'chapter' : state.chapters.length ? 'continuation' : 'opening', extensionsCatalog: extensions?.catalog, rpg: state.rpg, illustrations: { portrait: illustrations.tools.some(tool => tool.name === 'generate_character_portrait'), cg: illustrations.tools.some(tool => tool.name === 'generate_scene_cg') }, ...illustrations.materials, chapterAnswer: job.payload.rpgChapterAnswer ? JSON.stringify(job.payload.rpgChapterAnswer) : undefined });
-        const retrievalTools = aliases ? context.tools.map(tool => ({ ...tool, execute: (args: Record<string, unknown>) => tool.execute({ ...args, ...(typeof args.id === 'string' ? { id: aliases[args.id] ?? args.id } : {}), ...(typeof args.chapterId === 'string' ? { chapterId: aliases[args.chapterId] ?? args.chapterId } : {}) }) })) : context.tools;
-        const tools = [...retrievalTools, ...illustrations.tools, ...rpg.tools, ...(extensions?.tools ?? [])];
-        if (continuation) {
-          const declared = (continuation.body.tools ?? []) as Record<string, any>[];
-          const names = declared.flatMap(tool => tool.functionDeclarations ?? [tool.function ?? tool]).flatMap(tool => [tool.name ?? '', ...((tool.parameters ?? tool.parametersJsonSchema ?? tool.input_schema)?.properties?.toolCalls?.items?.properties?.name?.enum ?? [])]);
-          for (const name of names.filter(name => ['update_plot_plan', 'generate_character_portrait', 'select_character_portrait', 'generate_scene_cg'].includes(name) && !tools.some(tool => tool.name === name))) tools.push({ name, description: '原会话工具已经停用。', parameters: { type: 'object' }, execute: () => ({ error: name === 'update_plot_plan' ? '剧情规划功能已移除，此工具不会执行。' : '此工具已由用户停用，本次请求未执行；请继续剧情，不得假设图片已经生效。' }) });
-        }
+        }, { rewriteSourceText: writingReferences(rewriteSource, []), rewriteSourceContent: rewriteSource?.text, writingReferences: design.references, writingTargetType: selected ? input.selection ? 'selection' : 'chapter' : state.chapters.length ? 'continuation' : 'opening', rpg: state.rpg, chapterAnswer: answer ? JSON.stringify(answer) : undefined });
         if (input.mode === 'rpg') {
           const previous = job.payload.rpgProvider as { id: string; protocol: string; model: string; baseUrl: string } | undefined;
           if (continuation && previous && (previous.id !== provider.id || previous.protocol !== provider.protocol || previous.model !== provider.model || previous.baseUrl !== provider.baseUrl)) throw new HttpError('RPG 续接需要使用原供应商、协议、服务地址和模型，请恢复原配置后继续');
           job.payload.rpgProvider = { id: provider.id, protocol: provider.protocol, model: provider.model, baseUrl: provider.baseUrl }; this.save(job);
         }
-        const maxToolRounds = writingSettings.maxToolRounds ?? (input.mode === 'rpg' ? 24 : extensions?.tools.length ? 16 : 6);
-        const savedTurn = previousTools.length ? recoverWritingConversation(job, previousOutput, provider, { ...prompt, tools }, previousTools, resumeDraft ?? '') : undefined;
-        if (savedTurn?.extensionLoads && extensions) Object.assign(extensions.loaded, savedTurn.extensionLoads);
         const request = this.budget(job, provider, {
-          ...prompt, signal: controller.signal, tools, maxToolRounds, resumeDraft,
-          continuation: continuation ?? savedTurn,
-          recoveredToolResults: !savedTurn && previousTools.length ? previousTools.map(({ name, arguments: args, result, error }) => ({ name, arguments: args, result, error })) : undefined,
-          ...(extensions?.tools.length ? { extensionLoads: extensions.loaded } : {}),
+          ...prompt, signal: controller.signal, tools: rpg.tools, maxToolRounds: input.mode === 'rpg' ? writingSettings.maxToolRounds ?? 24 : undefined, resumeDraft, continuation,
           onTextDelta: text => this.writingDelta(jobId, text, controller.signal),
           onActivity: event => this.writingActivity(jobId, event, controller.signal, resumeDraft?.length ?? 0),
           ...(input.mode === 'rpg' ? {
@@ -1096,16 +1137,16 @@ export class StoryEngine {
               const fresh = this.live(jobId, controller.signal);
               const previous = fresh.payload.rpgContinuation as ModelToolContinuation | undefined;
               const checkpoint = JSON.parse(this.redact(JSON.stringify(value))) as ModelToolContinuation;
-              fresh.payload.rpgContinuation = checkpoint; this.save(fresh);
+              fresh.payload.rpgWritingOnly = true; fresh.payload.rpgContinuation = checkpoint; this.save(fresh);
               if (checkpoint.round !== previous?.round) this.restoreRpgDraft(jobId, checkpoint, controller.signal);
             },
           } : {}),
         });
-        if (recovery === 'resume' && (keepProgress || continuation) && !continuation?.pending) {
+        if (recovery === 'resume' && !continuation?.pending) {
           job.payload.writingActivityScope = randomUUID(); this.save(job, false);
         }
         const { result, output } = await this.requestCaptured(jobId, 'writing', request, req => this.models.generateText(provider, req), result => result.text);
-        this.applyWriting(this.live(jobId), output, result.text, false);
+        this.applyWriting(this.live(jobId, controller.signal), output, result.text, false);
         return;
       }
       if (job.kind === 'extract') {
@@ -1145,6 +1186,8 @@ export class StoryEngine {
         : lastOutput.diagnostics && lastOutput.diagnostics.transport !== 'http' ? `${failureMessage} 请求诊断已保留。`
         : lastOutput.diagnostics?.modelOutcome === 'blocked' ? '模型服务拦截了输入或输出；请查看作者请求诊断中的模型结束原因与拦截反馈'
         : lastOutput.diagnostics?.modelOutcome === 'empty' ? '模型服务返回了 HTTP 成功响应，但没有正文；请查看作者请求诊断，保留的空结果不会自动写入资料'
+        : lastOutput.stage === 'architecture' ? `章节架构未完成，已保存请求与结果。${this.redact(this.issues(error)[0].message)} 请检查架构提示词或重试本轮。`
+        : lastOutput.stage === 'image-placement' ? 'CG 匹配未完成，可在任务页单独重试。'
         : '模型输出已保留，请在作者模式的输出记录中查看并修正'
         : failureMessage;
       job.message = job.status === 'stale' ? '起始版本已经变化，结果未写入' : '任务失败，已保存进度，可重试'; this.save(job);

@@ -821,6 +821,7 @@ export async function generateText(config: ProviderConfig, request: ModelRequest
           if (request.resumeDraft && !text.slice(request.resumeDraft.length).trim()) throw new Error('模型没有续写新的正文，草稿已保留。');
           return complete();
         }
+        if (request.finalTurnOnly) text = '';
         callCount += calls.length;
         if ((round === maxRounds && !chapterComplete()) || callCount > maxRounds * 4) throw new Error('模型检索次数超过上限，请缩小本次写作范围后手动重试。');
         pending = { data, calls, results: [], nextIndex: 0 };

@@ -1,20 +1,20 @@
 import { z } from 'zod';
 import { modelRoles } from '../shared/model-settings.js';
 import { geminiThinkingLevels, type ProjectSettingsOverrides, type PromptTemplateSettings } from '../shared/types.js';
-import { parseTaskSettings, recallTaskSettingsSchema, writingTaskSettingsSchema } from '../shared/task-settings.js';
+import { parseTaskSettings, architectureTaskSettingsSchema, writingTaskSettingsSchema } from '../shared/task-settings.js';
 import { validatePromptTemplates } from '../shared/prompt-templates.js';
 
 export function parseProjectSettingsOverrides(value: unknown, previousTemplates?: PromptTemplateSettings): ProjectSettingsOverrides {
   const task = z.object({ providerId: z.string().max(100), model: modelNameSchema, modelParameters: z.array(modelProfileSchema).max(3000) }).strict();
   const parsed = z.object({
-    tasks: z.object({ writing: task.extend({ writing: writingTaskSettingsSchema.optional() }).optional(), planning: task.optional(), extraction: task.extend({ extraction: z.unknown().optional() }).optional(), recall: task.extend({ recall: recallTaskSettingsSchema.optional() }).optional() }).strict().optional(),
+    tasks: z.object({ writing: task.extend({ writing: writingTaskSettingsSchema.optional() }).optional(), planning: task.optional(), extraction: task.extend({ extraction: z.unknown().optional() }).optional(), architecture: task.extend({ architecture: architectureTaskSettingsSchema.optional() }).optional(), imagePlacement: task.optional(), recall: task.extend({ recall: architectureTaskSettingsSchema.optional() }).optional() }).strict().optional(),
     promptTemplates: z.unknown().optional(), imageSettings: imageSettingsSchema.optional(),
   }).strict().parse(value);
   const result: ProjectSettingsOverrides = {};
   if (parsed.tasks) {
     result.tasks = {};
     for (const role of modelRoles) {
-      const selected = parsed.tasks[role];
+      const selected = parsed.tasks[role] ?? (role === 'architecture' ? parsed.tasks.recall : undefined);
       if (!selected) continue;
       if (selected.providerId && !selected.model) throw new Error('已选择供应商的任务需要填写模型名称。');
       const seen = new Set<string>();
@@ -27,7 +27,7 @@ export function parseProjectSettingsOverrides(value: unknown, previousTemplates?
       }
       result.tasks[role] = { providerId: selected.providerId, model: selected.model, modelParameters: selected.modelParameters };
       if (role === 'writing' && parsed.tasks.writing?.writing) result.tasks[role]!.writing = parsed.tasks.writing.writing;
-      if (role === 'recall') result.tasks[role]!.recall = parsed.tasks.recall?.recall ?? { maxChapters: 5 };
+      if (role === 'architecture') result.tasks[role]!.architecture = parsed.tasks.architecture?.architecture ?? { maxChapters: parsed.tasks.recall?.recall?.maxChapters ?? 5, ...(parsed.tasks.writing?.writing?.maxToolRounds !== undefined ? { maxToolRounds: parsed.tasks.writing.writing.maxToolRounds } : {}) };
       if (role === 'extraction') {
         const extraction = parsed.tasks.extraction?.extraction;
         if (extraction === undefined) throw new Error('资料提取覆盖需包含输出模式和重试设置。');
@@ -55,7 +55,7 @@ export const modelParametersSchema = z.object({
   claudeEffort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
 });
 export const providerSchema = z.object({ id: z.string().min(1).max(100), name: z.string().min(1).max(100), protocol: z.enum(['openai-chat', 'openai-responses', 'gemini', 'claude']), baseUrl: z.string().url().max(2000).refine(v => { const u = new URL(v); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password; }, '服务地址必须是 HTTP(S)，不能包含用户名或密码'), model: modelNameSchema.optional(), apiKey: z.string().max(4096).optional(), hasKey: z.boolean().optional(), clearApiKey: z.boolean().optional() }).extend(modelParametersSchema.partial().shape);
-export const modelRoleSchema = z.enum(modelRoles);
+export const modelRoleSchema = z.enum([...modelRoles, 'recall']).transform(role => role === 'recall' ? 'architecture' as const : role);
 export const modelProfileSchema = modelParametersSchema.extend({ role: modelRoleSchema.optional(), providerId: z.string().min(1).max(100), model: modelNameSchema.refine(value => Boolean(value), '模型参数需要指定模型名称') }).strict();
 export const imageSettingsSchema = z.object({
   providerId: z.string().max(100), model: modelNameSchema, protocol: z.enum(['openai-images', 'gemini', 'together-images']), size: z.string().max(50).refine(value => value === 'auto' || /^\d{2,4}x\d{2,4}$/.test(value), '图片尺寸需为 auto 或合法的宽x高'),
@@ -67,4 +67,4 @@ export const imageSettingsSchema = z.object({
   outputFormat: z.enum(['png', 'jpeg', 'webp']).optional(), outputCompression: z.number().int().min(0).max(100).optional(), background: z.enum(['auto', 'opaque', 'transparent']).optional(), inputFidelity: z.enum(['low', 'high']).optional(), moderation: z.enum(['auto', 'low']).optional(),
   negativePrompt: z.string().max(32000).optional(), steps: z.number().int().min(1).max(100).optional(), guidanceScale: z.number().min(0).max(20).optional(), width: z.number().int().min(16).max(8192).optional(), height: z.number().int().min(16).max(8192).optional(), promptUpsampling: z.boolean().optional(), disableSafetyChecker: z.boolean().optional(),
 }).strict();
-export const settingsSchema = z.object({ providers: z.array(providerSchema).max(30), writingProviderId: z.string(), planningProviderId: z.string(), extractionProviderId: z.string(), recallProviderId: z.string().optional(), writingModel: modelNameSchema.optional(), planningModel: modelNameSchema.optional(), extractionModel: modelNameSchema.optional(), recallModel: modelNameSchema.optional(), modelParameters: z.array(modelProfileSchema).max(3000).optional(), promptTemplates: z.unknown().optional(), imageSettings: imageSettingsSchema.optional(), taskSettings: z.unknown().optional() });
+export const settingsSchema = z.object({ providers: z.array(providerSchema).max(30), writingProviderId: z.string(), planningProviderId: z.string(), extractionProviderId: z.string(), architectureProviderId: z.string().optional(), imagePlacementProviderId: z.string().optional(), recallProviderId: z.string().optional(), writingModel: modelNameSchema.optional(), planningModel: modelNameSchema.optional(), extractionModel: modelNameSchema.optional(), architectureModel: modelNameSchema.optional(), imagePlacementModel: modelNameSchema.optional(), recallModel: modelNameSchema.optional(), modelParameters: z.array(modelProfileSchema).max(3000).optional(), promptTemplates: z.unknown().optional(), imageSettings: imageSettingsSchema.optional(), taskSettings: z.unknown().optional() });

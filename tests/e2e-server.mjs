@@ -66,6 +66,7 @@ let modelRequests = 0;
 let chapterTitleRequests = 0;
 let modelListRequests = 0;
 const modelRequestsByModel = {};
+const architectureRequests = {};
 let lastModelParameters;
 let finishGeminiArgsStream;
 let finishImageWriter;
@@ -114,31 +115,84 @@ const modelServer = createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     // A real provider also receives the neutral framework's task archive in tools.
-    const archive = body.tools?.find(tool => tool.function?.description?.includes('【/workspace/archive/ 本地工作目录文件与历史章节归档】'))?.function.description;
+    const tools = body.tools?.flatMap(tool => tool.functionDeclarations ?? [tool.function]) ?? [];
+    const archive = tools.find(tool => tool?.description?.includes('【/workspace/archive/ 本地工作目录文件与历史章节归档】'))?.description;
     const archivedMessages = archive?.split('\n\n---\n\n').flatMap(section => {
       const match = section.match(/(?:^|\n)\[(system|user|assistant)\]\n([\s\S]*)/);
       return match ? [{ role: match[1], content: match[2] }] : [];
     });
-    const taskMessages = archivedMessages?.length ? archivedMessages : body.messages || [];
+    const geminiMessages = body.contents && [{ role: 'system', content: body.systemInstruction?.parts?.map(part => part.text).join('\n') ?? '' }, ...body.contents.map(message => ({ role: message.role, content: message.parts.map(part => part.text || '').join('\n') }))];
+    const taskMessages = archivedMessages?.length ? archivedMessages : geminiMessages ?? body.messages ?? [];
     const system = taskMessages.filter(message => message.role === 'system').map(message => message.content).join('\n');
     const prompt = taskMessages.filter(message => message.role === 'user').map(message => message.content).join('\n');
-    if (system.includes('# 召回结果\n') || system.includes('# 作者文风分析')) {
-      let text;
-      if (system.includes('# 作者文风分析')) {
-        const profile = prompt.includes('已有作者档案\n让钟声先于问句出现') && prompt.includes('新增小说的写作特点\n在问答之间插入手的动作') ? '先让读者听见物件，再把答话延后一拍。焦灼时以一个短动词收段。'
-          : prompt.includes('钟声响了三次') ? '让钟声先于问句出现，用可听见的停顿交代时间。' : prompt.includes('舱壁响了两声') ? '在问答之间插入手的动作，把人物的迟疑交给读者。' : '';
-        text = JSON.stringify({ profile });
-      } else {
-        const candidates = JSON.parse(prompt.split('# 可额外召回的原文章节目录\n')[1].split('\n')[0]);
-        const limit = Number(system.match(/最多 (\d+) 章/)?.[1] || 0);
-        const selected = candidates.filter(chapter => chapter.title.includes('遥远')).slice(0, limit);
-        text = JSON.stringify({ chapterKeys: selected.map(chapter => chapter.key) });
+    const architecture = system.includes('"outline":"本章大纲');
+    if (architecture) {
+      const model = body.model ?? (geminiReviewFixture ? 'e2e-gemini-review' : geminiArgsFixture ? 'e2e-gemini-args' : 'e2e-gemini-blocked');
+      const attempt = architectureRequests[model] = (architectureRequests[model] || 0) + 1;
+      modelRequests++; modelRequestsByModel[model] = (modelRequestsByModel[model] || 0) + 1;
+      const returned = body.contents ? body.contents.flatMap(message => message.parts.flatMap(part => part.functionResponse ? [{ content: JSON.stringify(part.functionResponse.response.result), tool_call_id: part.functionResponse.name }] : []))
+        : (body.messages || []).filter(message => message.role === 'tool');
+      const referenceIds = returned.flatMap(message => { try { return JSON.parse(message.content).referenceId || []; } catch { return []; } });
+      const sink = tools.find(tool => ['emit_writing_response', 'emit_complete_text'].includes(tool?.name));
+      const query = (name, args, id = name) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+      let calls = [];
+      if (model.startsWith('e2e-images') && !returned.length && tools.some(tool => ['generate_character_portrait', 'generate_scene_cg'].includes(tool?.name))) {
+        const updating = body.model === 'e2e-images-update'; const reusing = body.model === 'e2e-images-reuse';
+        const sourceText = updating ? '林舟换上银色盔甲，走出白石城的城门。' : reusing ? '林舟重新披上旅行斗篷，走回白石城。' : '林舟来到白石城，发现城门下藏着一把旧钥匙。';
+        calls = [
+          { index: 0, id: 'image-portrait', type: 'function', function: reusing ? { name: 'select_character_portrait', arguments: JSON.stringify({ name: '林舟', imageId: prompt.match(/PORTRAIT_REUSE:([^\s]+)/)?.[1] || '' }) } : { name: 'generate_character_portrait', arguments: JSON.stringify({ name: '林舟', description: updating ? '保留人物身份，换上银色盔甲。' : '一位穿着旅行斗篷的年轻旅人。', ...(updating ? { updateExisting: true } : {}) }) } },
+          ...(body.tools?.some(tool => tool.function?.name === 'generate_scene_cg') ? [{ index: 1, id: 'image-scene', type: 'function', function: { name: 'generate_scene_cg', arguments: JSON.stringify({ prompt: updating || reusing ? `WRITER_DIRECT_CG：${sourceText}` : 'WRITER_DIRECT_CG：古城门下，林舟穿着旅行斗篷拾起石阶边的钥匙，侧面中景，晨光照亮石阶。', referenceNames: ['林舟'], sceneDescription: updating || reusing ? sourceText : '清晨的古城门前，林舟弯身拾起石阶旁的旧钥匙。' }) } }] : []),
+        ];
+
+      } else if (model === 'e2e-original-reference' && !prompt.includes('玩家已确认的行动：')) {
+        if (!returned.length) calls = [
+          query('list_text_files', { collection: 'original' }),
+          query('search_text', { collection: 'original', keywords: ['FUTURE_REFERENCE_SENTINEL'], contextLines: 1 }),
+          query('read_text_file', { path: 'original/000002.txt', startLine: 3, endLine: 3 }),
+          query('search_story', { collection: 'original', keywords: ['星钥'], scope: 'entities' }),
+        ];
+        else if (!returned.some(message => message.tool_call_id === 'read_entity')) {
+          const entity = returned.flatMap(message => JSON.parse(message.content).result?.entities ?? []).find(item => item.name === '星钥');
+          calls = [query('read_entity', { collection: 'original', id: entity?.id })];
+        }
+      } else if (model === 'e2e-rpg' && prompt.includes('玩家已确认的行动：') && !returned.length) {
+        calls = [query('search_story', { keywords: ['石碑'], scope: 'chapters' })];
+      } else if (!returned.length && ['e2e-native-carrier', 'e2e-writing-envelope', 'e2e-preset-activities', 'e2e-public-activities', 'e2e-gemini-review', 'e2e-gemini-args'].includes(model)) {
+        calls = [query('search_story', { query: '林舟', scope: 'entities' })];
+        if (model === 'e2e-preset-activities') calls.push(query('generate_character_portrait', { name: '林舟', description: '穿着旧风衣的旅人。' }));
+        if (model === 'e2e-public-activities') calls.push(query('read_entity', { id: 'ACTIVITY_MISSING_ENTITY' }));
+      } else if (model === 'e2e-tool-only-520') {
+        if (attempt === 3) { res.writeHead(520); res.end('fixture gateway error'); return; }
+        if (attempt <= 2) calls = attempt === 1 ? [query('list_text_files', {})] : [query('search_text', { keywords: ['原文'] })];
       }
+      const candidates = JSON.parse(prompt.split('# 可选原文章节\n')[1]?.split('\n')[0] || '[]');
+      const limit = Number(system.match(/最多 (\d+) 个/)?.[1] || 0);
+      const selected = candidates.filter(chapter => chapter.title.includes('遥远')).slice(0, limit);
+      const outline = '依据前情，推进到下一处转折。';
+      const text = JSON.stringify({ outline, chapterKeys: selected.map(chapter => chapter.key), materialIds: referenceIds });
+      if (sink?.name === 'emit_writing_response') calls = [query(sink.name, { prose: calls.length ? '' : text, toolCalls: calls.map(call => ({ name: call.function.name, argumentsJson: call.function.arguments })) })];
+      else if (sink && !calls.length) calls = [query(sink.name, { [sink.parameters?.required?.[0] ?? 'content']: text })];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (!body.model) {
+        const parts = calls.length ? calls.map(call => ({ functionCall: { name: call.function.name, args: JSON.parse(call.function.arguments) } })) : [{ text }];
+        if (!returned.length && ['e2e-gemini-args', 'e2e-gemini-review'].includes(model)) parts.unshift({ thought: true, text: model === 'e2e-gemini-args' ? 'STREAM_ARGS_NATIVE_THOUGHT：核对城门資料。' : 'REVIEW_FIRST_THOUGHT：先核对线索。' });
+        res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, ...(returned.length && model === 'e2e-gemini-review' ? { thoughtsTokenCount: 116 } : {}) } }));
+      } else {
+        const message = calls.length ? { tool_calls: calls } : { content: text };
+        if (model === 'e2e-public-activities' && !returned.length) message.reasoning_content = 'AUTHOR_PUBLIC_THINK_1：先核对故事资料，再检查尚未确认的人物身份。';
+        res.end(JSON.stringify({ choices: [{ message, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
+      }
+      return;
+    }
+    if (system.includes('# 作者文风分析')) {
+      const profile = prompt.includes('已有作者档案\n让钟声先于问句出现') && prompt.includes('新增小说的写作特点\n在问答之间插入手的动作') ? '先让读者听见物件，再把答话延后一拍。焦灼时以一个短动词收段。'
+          : prompt.includes('钟声响了三次') ? '让钟声先于问句出现，用可听见的停顿交代时间。' : prompt.includes('舱壁响了两声') ? '在问答之间插入手的动作，把人物的迟疑交给读者。' : '';
+      const text = JSON.stringify({ profile });
       modelRequests++; modelRequestsByModel[body.model] = (modelRequestsByModel[body.model] || 0) + 1;
       res.writeHead(200, { 'content-type': 'application/json' });
-      const sink = body.tools?.[0]?.function;
+      const sink = body.tools?.map(tool => tool.function).find(tool => ['emit_writing_response', 'emit_complete_text'].includes(tool?.name));
       const args = sink?.name === 'emit_writing_response' ? { prose: text, toolCalls: [] } : sink && { [sink.parameters.required[0]]: text };
-      const message = sink ? { tool_calls: [{ id: 'recall-result', type: 'function', function: { name: sink.name, arguments: JSON.stringify(args) } }] } : { content: text };
+      const message = sink ? { tool_calls: [{ id: 'author-style-result', type: 'function', function: { name: sink.name, arguments: JSON.stringify(args) } }] } : { content: text };
       res.end(JSON.stringify({ choices: [{ message, finish_reason: sink ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10 } })); return;
     }
     if (/^e2e-image-prompts?/.test(body.model || '') || /生图提示词优化|IMAGE_PROMPT_OPTIMIZATION/.test(system)) {
@@ -158,11 +212,7 @@ const modelServer = createServer(async (req, res) => {
     if (geminiArgsFixture) {
       if (body.toolConfig?.functionCallingConfig?.streamFunctionCallArguments !== true) { res.writeHead(400); res.end(JSON.stringify({ error: 'fixture requires streamed arguments' })); return; }
       const frame = (parts, finishReason) => `data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, ...(finishReason ? { finishReason } : {}) }], usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 15, thoughtsTokenCount: 10 } })}\n\n`;
-      const afterTool = body.contents.some(message => message.parts.some(part => part.functionResponse));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (!afterTool) {
-        res.end(frame([{ thought: true, text: 'STREAM_ARGS_NATIVE_THOUGHT：核对城门资料。' }, { functionCall: { id: 'args-query', name: 'search_story', partialArgs: [{ jsonPath: '$.keywords[0]', stringValue: '城门' }, { jsonPath: '$.scope', stringValue: 'chapters' }] }, thoughtSignature: 'args-query-signature' }], 'STOP')); return;
-      }
       const sink = body.tools[0].functionDeclarations.find(tool => tool.name === 'emit_complete_text');
       res.write(frame([{ functionCall: { id: 'args-prose', name: sink.name, partialArgs: [{ jsonPath: '$.content', stringValue: '<draft>STREAM_ARGS_PRESET_NOTE</draft><game>林舟来到城门前。', willContinue: true }], willContinue: true }, thoughtSignature: 'args-prose-signature' }]));
       finishGeminiArgsStream = () => { if (!res.destroyed) res.end(frame([{ functionCall: { partialArgs: [{ jsonPath: '$.content', stringValue: '他推开城门，走进白石城。</game><summary>辅助摘要不得保存</summary>' }] } }], 'STOP')); };
@@ -174,10 +224,9 @@ const modelServer = createServer(async (req, res) => {
       res.end(`data: ${JSON.stringify({ promptFeedback: { blockReason: 'SAFETY' }, usageMetadata: { promptTokenCount: 12 } })}\n\n`); return;
     }
     if (geminiReviewFixture) {
-      const afterTool = body.contents.some(message => message.parts.some(part => part.functionResponse));
-      const parts = afterTool ? [{ text: '他握住钥匙，推开了城门。' }] : [{ thought: true, text: 'REVIEW_FIRST_THOUGHT：先核对城门线索。' }, { text: '林舟来到白石城。' }, { functionCall: { id: 'review-search', name: 'search_story', args: { query: '林舟', scope: 'entities' } }, thoughtSignature: 'opaque-fixture-signature' }];
+      const parts = [{ text: '林舟来到白石城。他握住钥匙，推开了城门。' }];
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 15, thoughtsTokenCount: afterTool ? 116 : 72 } })}\n\n`); return;
+      res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 15 } })}\n\n`); return;
     }
     lastModelParameters = Object.fromEntries(['model', 'temperature', 'top_p', 'seed', 'stream', 'max_tokens', 'max_completion_tokens', 'reasoning_effort'].filter(key => body[key] !== undefined).map(key => [key, body[key]]));
     if (system.includes('# 章节自动命名')) {
@@ -187,36 +236,27 @@ const modelServer = createServer(async (req, res) => {
       res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 10 } })); return;
     }
     if (body.model === 'e2e-preset-activities') {
-      const hasResults = body.messages?.some(message => message.role === 'tool');
       const frame = (delta, finish_reason = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }], usage: { prompt_tokens: 30, completion_tokens: 15 } })}\n\n`;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (hasResults) res.end(frame({ content: '<think>PRESET_AFTER：已收到资料及生图登记结果。</think>林舟走进白石城，开始寻找新的线索。' }, 'stop') + 'data: [DONE]\n\n');
-      else {
-        res.write(frame({ content: '林舟来到城门前。<thi' }));
-        setTimeout(() => { if (res.destroyed) return; res.end(frame({ content: 'nking>PRESET_BEFORE：先查询城门资料，再登记人物立绘。</thinking>' }) + frame({ tool_calls: [
-          { index: 0, id: 'preset-search', type: 'function', function: { name: 'search_story', arguments: JSON.stringify({ keywords: ['城门'], scope: 'chapters' }) } },
-          { index: 1, id: 'preset-portrait', type: 'function', function: { name: 'generate_character_portrait', arguments: JSON.stringify({ name: '林舟', description: '穿着旧风衣的旅人。' }) } },
-        ] }, 'tool_calls') + 'data: [DONE]\n\n'); }, 150);
-      }
-      return;
+      res.write(frame({ content: '林舟来到城门前。<thi' }));
+      res.end(frame({ content: 'nking>PRESET_BEFORE：观察城门。</thinking><think>PRESET_AFTER：落实场景。</think>林舟走进白石城，开始寻找新的线索。' }, 'stop') + 'data: [DONE]\n\n'); return;
     }
     if (body.model === 'e2e-native-carrier') {
       const hasResults = body.messages?.some(message => message.role === 'tool');
       const sink = body.tools.find(tool => tool.function?.name === 'emit_complete_text').function;
-      const args = JSON.stringify({ content: `<draft>NATIVE_CHECK：核对本轮场景。</draft><game>${hasResults ? '林舟走进白石城，开始寻找新的线索。' : '林舟来到城门前。'}</game><summary>不得保存的辅助摘要</summary>` });
+      const args = JSON.stringify({ content: `<draft>NATIVE_CHECK：核对本轮场景。</draft><game>林舟来到城门前。林舟走进白石城，开始寻找新的线索。</game><summary>不得保存的辅助摘要</summary>` });
       const frame = (delta, finish_reason = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }], usage: { prompt_tokens: 30, completion_tokens: 15 } })}\n\n`;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(frame({ tool_calls: [{ index: 0, id: `native-${hasResults ? 'final' : 'first'}`, type: 'function', function: { name: sink.name, arguments: args.slice(0, 40) } }] }));
       setTimeout(() => {
         if (res.destroyed) return;
         const calls = [{ index: 0, function: { arguments: args.slice(40) } }];
-        if (!hasResults) calls.push({ index: 1, id: 'native-search', type: 'function', function: { name: 'search_story', arguments: JSON.stringify({ keywords: ['城门'], scope: 'chapters' }) } });
         res.end(frame({ tool_calls: calls }, 'tool_calls') + 'data: [DONE]\n\n');
       }, 100); return;
     }
     if (body.model === 'e2e-writing-envelope') {
       const hasResults = body.messages?.some(message => message.role === 'tool');
-      const envelope = { prose: '<Interleaving><thinking>辅助场景核对</thinking>' + (hasResults ? '林舟走进白石城，开始寻找新的线索。' : '林舟来到城门前。') + '</Interleaving>', toolCalls: hasResults ? [] : [{ name: 'search_story', argumentsJson: JSON.stringify({ keywords: ['城门'], scope: 'chapters' }) }] };
+      const envelope = { prose: '<Interleaving><thinking>辅助场景核对</thinking>' + '林舟来到城门前。林舟走进白石城，开始寻找新的线索。' + '</Interleaving>', toolCalls: [] };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const raw = JSON.stringify(envelope); const pivot = raw.indexOf('toolCalls');
       res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `outer-${hasResults ? 'final' : 'lookup'}`, type: 'function', function: { name: 'emit_writing_response', arguments: raw.slice(0, pivot) } }] } }] })}\n\n`);
@@ -227,7 +267,7 @@ const modelServer = createServer(async (req, res) => {
       return;
     }
     if (body.model === 'e2e-post-planning') {
-      const attempt = modelRequestsByModel[modelName];
+      const attempt = modelRequestsByModel[modelName] - (architectureRequests[modelName] || 0);
       if (attempt === 2) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Deliberate post-writing planning failure' } })); return; }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const frames = []; const frame = (delta, finish_reason = null) => frames.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
@@ -240,18 +280,11 @@ const modelServer = createServer(async (req, res) => {
       res.end(frames.join('') + 'data: [DONE]\n\n'); return;
     }
     if (body.model === 'e2e-tool-only-520') {
-      const attempt = modelRequestsByModel[modelName];
-      if (attempt === 3) { res.writeHead(520); res.end('fixture gateway error'); return; }
-      const returned = body.messages.filter(message => message.role === 'tool').map(message => message.tool_call_id);
-      if (attempt > 3 && returned.join(',') !== 'directory,search') { res.writeHead(400); res.end('missing prior tool results'); return; }
-      const message = attempt <= 2 ? { content: '', tool_calls: [{ type: 'function', id: attempt === 1 ? 'directory' : 'search', function: {
-        name: attempt === 1 ? 'list_text_files' : 'search_text', arguments: attempt === 1 ? '{}' : '{"keywords":["原文"]}',
-      } }] } : { content: '他读完手里的信，推开了门。' };
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message, finish_reason: attempt <= 2 ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 5 } })); return;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '他读完手里的信，推开了门。' }, finish_reason: 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 5 } })); return;
     }
     if (body.model === 'e2e-inline-control' || body.model === 'e2e-resume-draft') {
-      const attempt = modelRequestsByModel[modelName];
+      const attempt = modelRequestsByModel[modelName] - (architectureRequests[modelName] || 0);
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const frame = (content, finish_reason = null) => { if (!res.destroyed) res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: content ? { content } : {}, finish_reason }] })}\n\n`); };
       setTimeout(() => frame(`INLINE_CONTROL_ATTEMPT_${attempt}：林舟来到白石城，等待城门打开。`), 100);
@@ -266,19 +299,8 @@ const modelServer = createServer(async (req, res) => {
       const frame = delta => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
       let finishReason = 'tool_calls';
       if (!outputs.length) {
-        frame({ tool_calls: [
-          call('reference-list', 'list_text_files', { collection: 'original' }),
-          { ...call('reference-search', 'search_text', { collection: 'original', keywords: ['FUTURE_REFERENCE_SENTINEL'], contextLines: 1 }), index: 1 },
-          { ...call('reference-read', 'read_text_file', { path: 'original/000002.txt', startLine: 3, endLine: 3 }), index: 2 },
-          { ...call('reference-entities', 'search_story', { collection: 'original', keywords: ['星钥'], scope: 'entities' }), index: 3 },
-        ] });
-      } else if (!body.messages?.some(message => message.role === 'assistant' && message.tool_calls?.some(value => value.function?.name === 'ask_user'))) {
         frame({ content: '你站在白石城门前，守门人正等待你的回应。\n\n' });
-        const entities = outputs.flatMap(message => { try { return JSON.parse(message.content).entities || []; } catch { return []; } });
-        frame({ tool_calls: [
-          call('reference-entity', 'read_entity', { collection: 'original', id: entities.find(entity => entity.name === '星钥')?.id || 'missing-original-item' }),
-          { ...call('reference-choice', 'ask_user', { question: '守门人向你询问来意，你准备如何回应？', options: [{ id: 'greet', label: '友好问候' }, { id: 'wait', label: '先观察周围' }] }), index: 1 },
-        ] });
+        frame({ tool_calls: [call('reference-choice', 'ask_user', { question: '守门人向你询问来意，你准备如何回应？', options: [{ id: 'greet', label: '友好问候' }, { id: 'wait', label: '先观察周围' }] })] });
       } else { frame({ content: '你按自己的选择回应守门人，故事开始发生变化。' }); finishReason = 'stop'; }
       res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage: { prompt_tokens: 30, completion_tokens: 15 } })}\n\n`);
       res.end('data: [DONE]\n\n'); return;
@@ -310,36 +332,19 @@ const modelServer = createServer(async (req, res) => {
         try { const value = JSON.parse(message.content); return value.text ? [value.text] : value.answer ? [value.answer] : value.customText ? [value.customText] : value.label ? [value.label] : []; } catch { return []; }
       }) || [];
       const asked = body.messages?.some(message => message.role === 'assistant' && message.tool_calls?.some(call => call.function?.name === 'ask_user'));
-      const afterChoiceSearch = body.messages?.some(message => message.role === 'assistant' && message.tool_calls?.some(call => call.id === 'rpg-after-search'));
       const frames = []; const frame = delta => frames.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
       if (!asked) {
         frame({ reasoning_content: 'RPG_START_THINK：先观察城门前的环境。' });
         frame({ content: '你站在白石城门前，石碑上的纹路隐约发亮。\n\n' });
         frame({ tool_calls: [{ index: 0, id: 'rpg-decision', type: 'function', function: { name: 'ask_user', arguments: JSON.stringify({ question: '城门前出现两条道路，你准备怎么做？', options: [{ id: 'investigate', label: '查看石碑', description: '先调查石碑上的纹路。' }, { id: 'enter', label: '进入城中', description: '走进城门寻找线索。' }] }) } }] });
         frames.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 20, completion_tokens: 15 } })}\n\n`);
-      } else if (!afterChoiceSearch) {
-        frame({ reasoning_content: 'RPG_AFTER_CHOICE_THINK：根据玩家刚才的选择核对石碑线索。' });
-        frame({ tool_calls: [{ index: 0, id: 'rpg-after-search', type: 'function', function: { name: 'search_story', arguments: JSON.stringify({ keywords: ['石碑'], scope: 'chapters' }) } }] });
-        frames.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 25, completion_tokens: 15 } })}\n\n`);
       } else {
+        frame({ reasoning_content: 'RPG_AFTER_CHOICE_THINK：根据玩家刚才的选择推进故事。' });
         frame({ reasoning_content: 'RPG_AFTER_TOOL_THINK：将已确认的线索用于当前场景。' });
         frame({ content: `你选择了「${answers.at(-1) || '继续探索'}」，眼前的故事随之展开。` });
         frames.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 20 } })}\n\n`);
       }
       res.end(frames.join('') + 'data: [DONE]\n\n'); return;
-    }
-    if (['e2e-images', 'e2e-images-parallel', 'e2e-images-update', 'e2e-images-reuse'].includes(body.model) && !body.messages?.some(message => message.role === 'tool')) {
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      const updating = body.model === 'e2e-images-update'; const reusing = body.model === 'e2e-images-reuse';
-      const sourceText = updating ? '林舟换上银色盔甲，走出白石城的城门。' : reusing ? '林舟重新披上旅行斗篷，走回白石城。' : '林舟来到白石城，发现城门下藏着一把旧钥匙。';
-      // Scene descriptions do not need to quote prose or specify an insertion position.
-      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: sourceText + '\n\n' }, finish_reason: null }] })}\n\n`);
-      const calls = [
-        { index: 0, id: 'image-portrait', type: 'function', function: reusing ? { name: 'select_character_portrait', arguments: JSON.stringify({ name: '林舟', imageId: prompt.match(/PORTRAIT_REUSE:([^\s]+)/)?.[1] || '' }) } : { name: 'generate_character_portrait', arguments: JSON.stringify({ name: '林舟', description: updating ? '保留人物身份，换上银色盔甲。' : '一位穿着旅行斗篷的年轻旅人。', ...(updating ? { updateExisting: true } : {}) }) } },
-        ...(body.tools?.some(tool => tool.function?.name === 'generate_scene_cg') ? [{ index: 1, id: 'image-scene', type: 'function', function: { name: 'generate_scene_cg', arguments: JSON.stringify({ prompt: updating || reusing ? `WRITER_DIRECT_CG：${sourceText}` : 'WRITER_DIRECT_CG：古城门下，林舟穿着旅行斗篷拾起石阶边的钥匙，侧面中景，晨光照亮石阶。', referenceNames: ['林舟'], sceneDescription: updating || reusing ? sourceText : '清晨的古城门前，林舟弯身拾起石阶旁的旧钥匙。' }) } }] : []),
-      ];
-      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: calls }, finish_reason: 'tool_calls' }] })}\n\n`);
-      res.end('data: [DONE]\n\n'); return;
     }
     if (body.model === 'e2e-images-parallel') {
       await new Promise(resolve => { finishImageWriter = resolve; res.once('close', resolve); });
@@ -347,31 +352,18 @@ const modelServer = createServer(async (req, res) => {
       if (res.destroyed) return;
     }
     if (body.model === 'e2e-public-activities') {
-      const queried = body.messages?.some(message => message.role === 'tool');
-      if (queried && prompt.includes('ACTIVITY_HTTP_FAILURE')) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Deliberate activity-history failure' } })); return; }
+      if (prompt.includes('ACTIVITY_HTTP_FAILURE')) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Deliberate activity-history failure' } })); return; }
       res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': 'e2e-activity-stream' });
       const frame = (delta, finish_reason = null) => { if (!res.destroyed) res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`); };
       const done = () => { if (!res.destroyed) { res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 120, completion_tokens: 80 } })}\n\n`); res.end('data: [DONE]\n\n'); } };
-      frame({ reasoning_content: queried ? 'AUTHOR_PUBLIC_THINK_2：根据查询结果安排人物行动。' : 'AUTHOR_PUBLIC_THINK_1：先核对故事资料，' });
-      if (!queried) {
-        setTimeout(() => frame({ reasoning_content: '再检查尚未确认的人物身份。' }), 250);
-        setTimeout(() => frame({ content: '林舟来到白石城，' }), 450);
-        setTimeout(() => {
-          frame({ tool_calls: [
-            { index: 0, id: 'activity-search', type: 'function', function: { name: 'search_story', arguments: JSON.stringify({ query: '林舟', scope: 'entities' }) } },
-            { index: 1, id: 'activity-missing', type: 'function', function: { name: 'read_entity', arguments: JSON.stringify({ id: 'ACTIVITY_MISSING_ENTITY' }) } },
-          ] });
-          frame({}, 'tool_calls'); done();
-        }, 900);
-      } else {
-        const prose = '循着石碑上的纹路找到一处旧门。\n\n他握住钥匙，推开了门。'; const middle = Math.floor(prose.length / 2);
-        setTimeout(() => frame({ content: prose.slice(0, middle) }), 150);
-        setTimeout(() => { frame({ content: prose.slice(middle) }); frame({}, 'stop'); done(); }, 6000);
-      }
+      frame({ content: '林舟来到白石城，' });
+      frame({ reasoning_content: 'AUTHOR_PUBLIC_THINK_2：根据本轮指引安排人物行动。' });
+      const prose = '循着石碑上的纹路找到一处旧门。\n\n他握住钥匙，推开了门。';
+      setTimeout(() => { frame({ content: prose }); frame({}, 'stop'); done(); }, 6000);
       return;
     }
     let text = body.model === 'e2e-noncompact-summary' ? JSON.stringify({ text: prompt }) : body.model === 'e2e-compact-extraction' ? JSON.stringify({ summary: '林舟来到白石城。', entities: [{ kind: 'character', name: '林舟', visibility: 'public', facts: [{ text: '林舟走进白石城', paragraph: 1, temporal: 'current', certainty: 'fact', visibility: 'public', attribute: 'location' }] }] }) : body.model === 'e2e-quote-mismatch' ? JSON.stringify({ summary: '旅人进入古城。', entities: [{ kind: 'character', name: '林舟', aliases: [], description: '旅人', visibility: 'public', facts: [{ text: '林舟来到白石城', attribute: 'location', temporal: 'current', certainty: 'fact', visibility: 'public', paragraph: 1, quote: '回来了。林舟走进山谷。' }] }], relations: [], foreshadows: [] }) : fixtureReply(system, prompt);
-    if (['e2e-images-update', 'e2e-images-reuse'].includes(body.model)) text = '他沿着石阶继续前行。';
+    if (['e2e-images-update', 'e2e-images-reuse'].includes(body.model)) text = (body.model === 'e2e-images-update' ? '林舟换上银色盔甲，走出白石城的城门。' : '林舟重新披上旅行斗篷，走回白石城。') + '\n\n他沿着石阶继续前行。';
     if (['e2e-images', 'e2e-images-parallel'].includes(body.model) && body.messages?.some(message => message.role === 'tool')) {
       const delivered = '林舟来到白石城，发现城门下藏着一把旧钥匙。\n\n';
       if (text.startsWith(delivered)) text = text.slice(delivered.length);

@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../server/app.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { activePromptPreset } from '../shared/prompt-templates.js';
 import { promptLayout, type PromptPreviewInput, type PromptPreviewResult } from '../shared/prompt-runtime.js';
@@ -24,7 +25,7 @@ async function context() {
   const login = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'preview-images-password' } });
   const cookies = { session: login.cookies[0].value };
   const preview = async (imageSettings: ImageSettings, templates = settings.promptTemplates!) => {
-    const draft: PromptPreviewInput = { task: 'writing', protocol: 'openai-chat', templates, variables: { mode: 'original', context: '林舟在城门前。', instruction: '继续创作', maxWords: '1000' }, imageSettings,
+    const draft: PromptPreviewInput = { task: 'architecture', protocol: 'openai-chat', templates, variables: { mode: 'original', context: '林舟在城门前。', instruction: '继续创作', maxWords: '1000' }, imageSettings,
       runtime: { illustrations: { portrait: imageSettings.autoPortrait, cg: imageSettings.autoCG } } };
     const response = await ctx.app.inject({ method: 'POST', url: '/api/settings/prompt-preview', cookies, payload: draft });
     expect(response.statusCode).toBe(200);
@@ -78,10 +79,10 @@ it('previews effective project drawing settings with the same fixed parameters a
 
   const requests: ModelRequest[] = [];
   const models: TextModels = {
-    generateText: vi.fn(async (_provider, request) => { requests.push(request); return { text: '林舟穿过城门，沿着石板路前行。', inputTokens: 3, outputTokens: 5 }; }),
+    generateText: vi.fn(async (_provider, request) => { return { text: '林舟穿过城门，沿着石板路前行。', inputTokens: 3, outputTokens: 5 }; }),
     generateStructured: vi.fn(async (_provider, _request, validate) => ({ value: validate({ summary: '林舟穿过城门。', entities: [], relations: [], foreshadows: [] }), inputTokens: 2, outputTokens: 3 })),
   };
-  const engine = new StoryEngine(ctx.store, id => ctx.settings.get(id), models, { generateAutomatic: () => undefined });
+  const engine = new StoryEngine(ctx.store, id => ctx.settings.get(id), withArchitecture(models, request => { requests.push(request); }), { generateAutomatic: () => undefined });
   cleanup.push(() => engine.close()); engine.start();
   const job = engine.enqueue(project.mainBranchId, 'generate', { baseRevisionId: ctx.store.getBranch(project.mainBranchId).revisionId, mode: 'original', title: '城门', instruction: '继续创作' });
   await vi.waitFor(() => expect(engine.listJobs(project.id).find(value => value.id === job.id)?.status).toBe('completed'));

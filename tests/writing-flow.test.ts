@@ -6,11 +6,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../server/store.js';
 import { AuthorLibrary } from '../server/authors.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { buildApp } from '../server/app.js';
 import { buildWritingContext } from '../server/writing-context.js';
-import { generateText, ModelOutputError } from '../server/providers.js';
+import { generateStructured, generateText, ModelOutputError } from '../server/providers.js';
 import { listenLocalServer } from './local-server.mjs';
+import { defaultPromptTemplates } from '../shared/prompt-templates.js';
 import { defaultTaskSettings } from '../shared/task-settings.js';
 import type { ExtractionResult, Job, ModelRequestSnapshot, Settings, WritingEvent } from '../shared/types.js';
 
@@ -23,7 +25,7 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 async function until<T>(read: () => T, valid: (value: T) => boolean): Promise<T> { const deadline = Date.now() + 3000; for (;;) { const value = read(); if (valid(value)) return value; if (Date.now() > deadline) throw new Error('模拟任务等待超时'); await new Promise(resolve => setTimeout(resolve, 5)); } }
 const job = (engine: StoryEngine, id: string) => engine.listJobs().find(value => value.id === id)!;
 const terminal = (engine: StoryEngine, id: string) => until(() => job(engine, id), value => ['completed', 'failed', 'cancelled', 'stale', 'paused'].includes(value.status));
-function harness(models: TextModels, config = settings()) { const store = new Store(mkdtempSync(join(tmpdir(), 'novel-writing-flow-'))); stores.push(store); const project = store.createProject({ title: '流式测试' }); const engine = new StoryEngine(store, () => config, models); engines.push(engine); engine.start(); return { store, project, engine }; }
+function harness(models: TextModels, config = settings(), engineModels = withArchitecture(models)) { const store = new Store(mkdtempSync(join(tmpdir(), 'novel-writing-flow-'))); stores.push(store); const project = store.createProject({ title: '流式测试' }); const engine = new StoryEngine(store, () => config, engineModels); engines.push(engine); engine.start(); return { store, project, engine }; }
 function mockModels(structured: () => Promise<unknown> = async () => extraction()): TextModels { return { generateText: vi.fn(async (_provider, request) => { request.onTextDelta?.('旅人'); request.onTextDelta?.('来到桥边。'); return { text: '旅人来到桥边。', inputTokens: 10, outputTokens: 12 }; }), generateStructured: vi.fn(async (_provider, _request, validate) => ({ value: validate(await structured()), inputTokens: 3, outputTokens: 4 })) }; }
 function start(ctx: ReturnType<typeof harness>, extra: Record<string, unknown> = {}) { return ctx.engine.enqueue(ctx.project.mainBranchId, 'generate', { baseRevisionId: ctx.store.getBranch(ctx.project.mainBranchId).revisionId, mode: 'original', instruction: '写下一章', title: '新章节', ...extra }); }
 function readyChapter(store: Store, branchId: string, text: string) { let view = store.saveChapter(branchId, { baseRevisionId: store.getBranch(branchId).revisionId, title: '旧章节', text }); const id = view.state.chapters.at(-1)!.id; view = store.applyExtraction(branchId, view.branch.revisionId, id, { ...extraction(), summary: `${text}的完整剧情摘要。` }, true); return view; }
@@ -51,7 +53,7 @@ describe('streaming prose, detached extraction and regeneration', () => {
     const backup = ctx.store.exportProject(ctx.project.id);
     const restoredStore = new Store(mkdtempSync(join(tmpdir(), 'novel-restored-author-'))); stores.push(restoredStore);
     const restored = restoredStore.restoreProject(backup);
-    const restoredEngine = new StoryEngine(restoredStore, settings, models); engines.push(restoredEngine); restoredEngine.start();
+    const restoredEngine = new StoryEngine(restoredStore, settings, withArchitecture(models)); engines.push(restoredEngine); restoredEngine.start();
     const copy = restoredEngine.enqueue(restored.mainBranchId, 'generate', { baseRevisionId: restoredStore.getBranch(restored.mainBranchId).revisionId, mode: 'continuation', instruction: '续写', title: '归来' });
     expect((await terminal(restoredEngine, copy.id)).status).toBe('completed');
     expect(requests[2][1].prompt).toContain('新的叙述口吻');
@@ -85,7 +87,7 @@ describe('streaming prose, detached extraction and regeneration', () => {
     }
     const writing = start(ctx); expect((await terminal(ctx.engine, writing.id)).status).toBe('completed');
     const request = vi.mocked(models.generateText).mock.calls[0][1];
-    expect(request.maxToolRounds).toBe(31);
+    expect(request.tools).toEqual([]);
     for (const [index, chapter] of chapters.entries()) {
       if (recentChapterCount && index >= chapters.length - recentChapterCount) {
         expect(request.prompt).toContain(chapter.text); expect(request.prompt).toContain(chapter.id); expect(request.prompt).toContain(chapter.title);
@@ -248,7 +250,7 @@ describe('streaming prose, detached extraction and regeneration', () => {
     const started = deferred<void>(); const models = mockModels();
     models.generateText = vi.fn(async (_provider, request) => { request.onTextDelta?.('尚未完成的正文'); started.resolve(); await new Promise((_, reject) => request.signal!.addEventListener('abort', () => reject(new Error('停止')), { once: true })); throw new Error('停止'); });
     const ctx = harness(models); const writing = start(ctx); await started.promise; await ctx.engine.close();
-    const replacement = new StoryEngine(ctx.store, settings, models); engines.push(replacement); replacement.start();
+    const replacement = new StoryEngine(ctx.store, settings, withArchitecture(models)); engines.push(replacement); replacement.start();
     expect(replacement.writingSnapshot(writing.id)).toMatchObject({ text: '尚未完成的正文', job: { status: 'paused' } });
     const restored = ctx.store.restoreProject(ctx.store.exportProject(ctx.project.id));
     const recovered = replacement.listJobs(restored.id).find(value => value.kind === 'generate')!;
@@ -269,19 +271,17 @@ describe('streaming prose, detached extraction and regeneration', () => {
     expect(models.generateText).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['gemini', 'openai-chat', 'openai-responses', 'claude', 'legacy', 'activity-only backup', 'model change', 'budget', 'partial prose', 'retry'] as const)('recovers writing interrupted after tool calls (%s)', async scenario => {
-    const protocol = ['openai-chat', 'openai-responses', 'claude'].includes(scenario) ? scenario as 'openai-chat' | 'openai-responses' | 'claude' : 'gemini';
-    const bodies: any[] = [];
-    let sourceChapterId = '';
+  it.each(['gemini', 'openai-chat', 'openai-responses', 'claude'] as const)('restores interrupted architecture research and hands selected evidence to the %s writer', async protocol => {
+    const bodies: any[] = []; const evidence = '旧桥下悬着七枚铜铃。';
     const upstream = createServer(async (req, res) => {
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
-      const index = bodies.length; bodies.push(JSON.parse(Buffer.concat(chunks).toString()));
-      const partial = scenario === 'partial prose';
-      if (index === 2 && !partial || index === 3 && scenario === 'gemini') { res.writeHead(520); res.end('gateway error'); return; }
-      const call = index === 0 ? { name: 'list_text_files', args: {} }
-        : index === 1 ? { name: 'search_text', args: { keywords: ['铜铃'] } }
-        : index === 3 && scenario === 'activity-only backup' ? { name: 'read_chapter', args: { chapterId: sourceChapterId } } : undefined;
-      const id = 'lookup-' + index; const text = '桥下的铜铃又响了一声。';
+      const body = JSON.parse(Buffer.concat(chunks).toString()); const index = bodies.length; bodies.push(body);
+      if (index === 1) { res.writeHead(520); res.end('gateway error'); return; }
+      const call = index === 0 ? { name: 'search_text', args: { keywords: ['铜铃'] } } : undefined;
+      const messages = JSON.stringify(body).replaceAll('\\', '');
+      const selected = messages.match(/"referenceId":"([a-f0-9]{24})"/)?.[1];
+      const id = 'lookup';
+      const text = index === 2 ? JSON.stringify({ outline: '听见铜铃后回头。', chapterKeys: [], materialIds: [selected] }) : '他听见七声铜铃。';
       if (protocol !== 'gemini') {
         const usage = { input_tokens: 10, output_tokens: 3 };
         const response = protocol === 'claude' ? { content: call ? [{ type: 'thinking', thinking: '核对', signature: 'signed' }, { type: 'tool_use', id, name: call.name, input: call.args }] : [{ type: 'text', text }], stop_reason: call ? 'tool_use' : 'end_turn', usage }
@@ -289,72 +289,32 @@ describe('streaming prose, detached extraction and regeneration', () => {
           : { choices: [{ message: call ? { reasoning_content: '核对', tool_calls: [{ type: 'function', id, function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : { content: text }, finish_reason: call ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 3 } };
         res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(response)); return;
       }
-      const parts = call ? [...(partial && !index ? [{ text: '桥头。' }] : []), { functionCall: { id, ...call }, thoughtSignature: 'signed-' + index }] : [{ text: partial && index === 2 ? '风停了，' : text }];
+      const parts = call ? [{ functionCall: { id, ...call }, thoughtSignature: 'signed-' + index }] : [{ text: text }];
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: partial && index === 2 ? 'MAX_TOKENS' : 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, thoughtsTokenCount: 1 } })}\n\n`);
+      res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, thoughtsTokenCount: 1 } })}\n\n`);
     });
     await listenLocalServer(upstream);
     try {
       const config = settings(); config.providers[0].protocol = protocol; config.providers[0].baseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
-      const models = mockModels(); models.generateText = generateText;
-      const ctx = harness(models, config); sourceChapterId = readyChapter(ctx.store, ctx.project.mainBranchId, '旧桥悬着铜铃。').state.chapters[0].id;
-      let writing = start(ctx, { mode: 'continuation' });
-      const partial = scenario === 'partial prose';
-      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'failed', error: partial ? expect.any(String) : expect.stringContaining('520'), canResumeTools: true, inputTokens: partial ? 30 : 20, outputTokens: partial ? 9 : 6 });
-      expect(ctx.engine.writingSnapshot(writing.id).text).toBe(partial ? '桥头。风停了，' : '');
-      const tools = ctx.engine.listWritingActivities(writing.id).filter(activity => activity.kind === 'tool');
-      expect(tools.map(tool => tool.name)).toEqual(['list_text_files', 'search_text']);
-      expect(JSON.stringify(tools[1].result)).toContain('旧桥悬着铜铃。');
-      expect(bodies).toHaveLength(3);
-      const id = ctx.engine.listOutputs(writing.id)[0].id;
-      if (scenario === 'legacy') ctx.store.db.prepare("UPDATE model_outputs SET data=json_remove(data,'$.request.writingTurn') WHERE id=?").run(id);
-      if (scenario === 'activity-only backup') {
-        ctx.store.db.prepare("UPDATE model_outputs SET data=json_remove(data,'$.request') WHERE id=?").run(id);
-        const restored = ctx.store.restoreProject(ctx.store.exportProject(ctx.project.id)); writing = ctx.engine.listJobs(restored.id).find(job => job.kind === 'generate')!;
-      }
-      await ctx.engine.close();
+      config.architectureProviderId = 'mock'; config.architectureModel = 'architect'; config.writingModel = 'writer';
+      config.promptTemplates = defaultPromptTemplates(); config.promptTemplates.presets.architecture[0].useGeneral = false;
+      config.promptTemplates.presets.writing[0].writingOutputMode = 'text';
+      const models = mockModels(); const extract = models.generateStructured; models.generateText = generateText;
+      models.generateStructured = (provider, request, validate) => request.finalTurnOnly ? generateStructured(provider, request, validate) : extract(provider, request, validate);
+      const ctx = harness(models, config, models); readyChapter(ctx.store, ctx.project.mainBranchId, evidence);
+      const writing = start(ctx, { mode: 'continuation' });
+      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'failed', canResumeTools: true, error: expect.stringContaining('520') });
+      expect(ctx.engine.writingSnapshot(writing.id).text).toBe(''); expect(bodies).toHaveLength(2); await ctx.engine.close();
+      const restored = ctx.store.restoreProject(ctx.store.exportProject(ctx.project.id));
       const engine = new StoryEngine(ctx.store, () => config, models); engines.push(engine); engine.start();
-      expect(bodies).toHaveLength(3); expect(engine.writingSnapshot(writing.id).job.canResumeTools).toBe(true);
-      if (scenario === 'model change') config.writingModel = 'another-writer';
-      if (scenario === 'budget') {
-        config.providers[0].contextTokens = 100; engine.action(writing.id, 'resume');
-        expect(await terminal(engine, writing.id)).toMatchObject({ status: 'failed', canResumeTools: true, error: expect.stringContaining('上下文') });
-        expect(bodies).toHaveLength(3); config.providers[0].contextTokens = 64000;
-      }
-      engine.action(writing.id, scenario === 'retry' ? 'retry' : 'resume');
-      expect(() => engine.action(writing.id, 'resume')).toThrow();
-      if (scenario === 'gemini') {
-        expect(await terminal(engine, writing.id)).toMatchObject({ status: 'failed', canResumeTools: true });
-        engine.action(writing.id, 'resume');
-      }
-      const backup = scenario === 'activity-only backup';
-      expect(await terminal(engine, writing.id)).toMatchObject({ status: 'completed', inputTokens: backup || partial ? 40 : 30, outputTokens: backup || partial ? 12 : 9 });
-      expect(bodies).toHaveLength(scenario === 'gemini' || backup ? 5 : 4);
-      const finalTools = engine.listWritingActivities(writing.id).filter(activity => activity.kind === 'tool');
-      if (scenario === 'retry') { expect(bodies[3]).toEqual(bodies[0]); expect(finalTools).toEqual([]); }
-      else {
-        expect(backup ? finalTools.slice(0, 2) : finalTools).toEqual(tools);
-        if (backup) {
-          expect(finalTools[2]).toMatchObject({ name: 'read_chapter', status: 'completed' });
-          expect(JSON.stringify(finalTools[2].result)).toContain('旧桥悬着铜铃。');
-        }
-        if (backup || scenario === 'model change') {
-          const material = bodies[3].contents.flatMap((message: any) => message.parts.map((part: any) => part.text)).find((text: string | undefined) => text?.includes('本章在使用工具之后中断'));
-          expect(material).toContain(JSON.stringify(tools[1].result));
-          expect(material).toContain('list_text_files'); expect(material).toContain('search_text');
-        } else if (partial) {
-          const parts = bodies[3].contents.at(-1).parts;
-          expect(parts.slice(0, -1)).toEqual(bodies[2].contents.at(-1).parts);
-          expect(parts.at(-1).text).toContain('已写到这里：\n风停了，');
-        } else {
-          expect(bodies[3]).toEqual(bodies[2]);
-          if (scenario === 'gemini') expect(bodies[4]).toEqual(bodies[2]);
-        }
-      }
-      expect(engine.writingSnapshot(writing.id).text).toBe((partial ? '桥头。风停了，' : '') + '桥下的铜铃又响了一声。');
-    } finally {
-      upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
-    }
+      const copy = engine.listJobs(restored.id).find(job => job.kind === 'generate')!;
+      engine.action(copy.id, 'resume'); expect((await terminal(engine, copy.id)).status).toBe('completed');
+      expect(bodies).toHaveLength(4); expect(JSON.stringify(bodies[2])).toContain('本轮已完成的工具调用及结果');
+      expect(bodies[3].tools).toBeUndefined(); expect(JSON.stringify(bodies[3])).toContain('听见铜铃后回头。');
+      expect(JSON.stringify(bodies[3])).toContain('search_text'); expect(JSON.stringify(bodies[3])).toContain(evidence);
+      expect(engine.writingSnapshot(copy.id).text).toBe('他听见七声铜铃。');
+      expect(engine.listWritingActivities(copy.id).filter(activity => activity.kind === 'tool')).toHaveLength(1);
+    } finally { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())); }
   });
 
   it('continues a selected rewrite across two interruptions and saves its combined prose and activity positions once', async () => {
@@ -390,7 +350,7 @@ describe('streaming prose, detached extraction and regeneration', () => {
       expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'failed', canResumeDraft: true });
       expect(snapshot().text).toBe(portions[0] + portions[1]);
       ctx.engine.action(writing.id, 'resume');
-      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'completed', inputTokens: 30, outputTokens: 12 });
+      expect(await terminal(ctx.engine, writing.id)).toMatchObject({ status: 'completed', inputTokens: 32, outputTokens: 13 });
       expect(prompts).toHaveLength(3); expect(prompts[1]).toContain(portions[0]); expect(prompts[2]).toContain(portions[0] + portions[1]);
       expect(prompts[2]).toContain(before + replaced + after);
       const final = before + portions.join('') + after;

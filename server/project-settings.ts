@@ -10,7 +10,8 @@ export function readProjectSettings(db: DatabaseSync, projectId: string): Projec
   if (!db.prepare('SELECT 1 FROM projects WHERE id=?').get(projectId)) throw failure('作品不存在', 404);
   const row = db.prepare('SELECT revision,data FROM project_settings WHERE project_id=?').get(projectId);
   if (!row) return { revision: '0', overrides: {} };
-  const overrides: ProjectSettingsOverrides = JSON.parse(String(row.data));
+  let overrides: ProjectSettingsOverrides = JSON.parse(String(row.data));
+  if (overrides.tasks && 'recall' in overrides.tasks) overrides = parseProjectSettingsOverrides(overrides);
   if (overrides.promptTemplates && promptTasks.some(task => !overrides.promptTemplates!.presets[task])) overrides.promptTemplates = validatePromptTemplates(overrides.promptTemplates);
   return { revision: String(row.revision), overrides };
 }

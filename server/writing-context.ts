@@ -13,7 +13,7 @@ export interface WritingContextInput {
 }
 
 /** Full texts stay on the server until selection; keys survive backup ID remapping. */
-export interface RecallChapter { key: string; collection: 'story' | 'original'; path: string; title: string; summary: string; text: string; included: boolean }
+export interface ReferenceChapter { key: string; collection: 'story' | 'original'; path: string; title: string; summary: string; text: string; included: boolean }
 
 const mainRole = /(?:^|[，。；：:\s]|是|为|担任)(?:本书|故事|本作|作品)?(?:的)?(?:男主角|女主角|主人公|主角|男主|女主)(?=$|[，。；：:\s])/;
 const isMainCharacter = (entity: Entity) => entity.kind === 'character' && (entity.isMain === true || (entity.isMain !== false && (mainRole.test(entity.description) || entity.facts.filter(fact => ['identity', 'role', '身份', '定位'].includes(fact.attribute ?? '')).some(fact => mainRole.test(fact.text)))));
@@ -84,7 +84,7 @@ function lineSnippet(line: string, hit: number, limit = 1000) {
 }
 
 /** All reads are captured now so later revisions cannot add future knowledge to this request. */
-export function buildWritingContext(input: WritingContextInput): { text: string; tools: ModelTool[]; variables: Record<string, string>; recallChapters: RecallChapter[] } {
+export function buildWritingContext(input: WritingContextInput): { text: string; tools: ModelTool[]; variables: Record<string, string>; referenceChapters: ReferenceChapter[] } {
   const state = structuredClone(input.state);
   const chapterTexts = new Map(state.chapters.map(chapter => [chapter.id, input.chapterText(chapter.id)]));
   const activeEntities = state.entities.filter(entity => !entity.mergedInto);
@@ -153,7 +153,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
   const recent = (recentCount > 0 ? state.chapters.slice(-recentCount) : []).map(chapter => ({ chapterId: chapter.id, title: chapter.title, text: chapterTexts.get(chapter.id) ?? '' }));
   const latest = state.chapters.at(-1);
   const includedTexts = new Set(recent.map(chapter => textKey(chapter.text)));
-  const recallChapters: RecallChapter[] = [];
+  const referenceChapters: ReferenceChapter[] = [];
   const seenTexts = new Set<string>();
   const chapterMetadata = new Map(corpora.flatMap(corpus => corpus.state.chapters.map(chapter => [`${corpus.collection}/${chapter.id}`, chapter] as const)));
   for (const file of files) {
@@ -162,7 +162,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
     if (seenTexts.has(key)) continue;
     seenTexts.add(key);
     const chapter = chapterMetadata.get(`${file.collection}/${file.chapterId}`);
-    recallChapters.push({ key, collection: file.collection, path: file.path, title: file.title, summary: chapter?.summary ?? '', text: file.text, included: includedTexts.has(key) });
+    referenceChapters.push({ key, collection: file.collection, path: file.path, title: file.title, summary: chapter?.summary ?? '', text: file.text, included: includedTexts.has(key) });
   }
   const context = {
     continuationAnchor: latest ? { chapterId: latest.id, title: latest.title, ending: (chapterTexts.get(latest.id) ?? '').slice(-1500) } : null,
@@ -201,7 +201,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
       execute: args => {
         if (!recordArgs(args, ['id', 'collection']) || typeof args.id !== 'string' || !args.id.trim() || !validCollection(args.collection)) return { error: '请提供资料 id，collection 仅支持 story、original、all。' };
         for (const corpus of selectCorpora(args.collection)) {
-          const entity = corpus.entities.find(value => value.id === args.id);
+          const entity = corpus.entities.find(value => value.id === (input.lookupAliases?.[args.id as string] ?? args.id));
           if (entity) return structuredClone({ entity, relations: corpus.state.relations.filter(relation => relation.fromId === entity.id || relation.toId === entity.id), ...(original || args.collection !== undefined ? { collection: corpus.collection, reference: corpus.collection === 'original' } : {}) });
         }
         return { error: '当前查询范围中没有此资料，请核对资料 id 和 collection。' };
@@ -216,7 +216,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
         const byLine = args.startLine !== undefined || args.endLine !== undefined;
         if (byParagraph && byLine) return { error: '行范围与段落范围不能混用，请只选一种。' };
         for (const corpus of selectCorpora(args.collection)) {
-          const chapter = corpus.state.chapters.find(value => value.id === args.chapterId); if (!chapter) continue;
+          const chapter = corpus.state.chapters.find(value => value.id === (input.lookupAliases?.[args.chapterId as string] ?? args.chapterId)); if (!chapter) continue;
           return readCapturedChapter(files.find(file => file.collection === corpus.collection && file.chapterId === chapter.id)!, chapter.id, args);
         }
         const file = fileByPath(args.chapterId);
@@ -280,7 +280,7 @@ export function buildWritingContext(input: WritingContextInput): { text: string;
   const storyMaterialsText = formatWritingMaterials(readableMaterials);
   const recentChaptersText = formatRecentChapters(recentCompleteChapters);
   const continuationAnchorText = formatContinuationAnchor(anchor);
-  return { text: `本次写作的必要资料（完整保留）：\n${JSON.stringify(context)}`, tools, recallChapters, variables: {
+  return { text: `本次写作的必要资料（完整保留）：\n${JSON.stringify(context)}`, tools, referenceChapters, variables: {
     continuationAnchor: JSON.stringify(context.continuationAnchor),
     storyMaterials: JSON.stringify(storyMaterials),
     worldview: context.worldview, locked: context.locked,

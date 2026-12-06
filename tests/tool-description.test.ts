@@ -27,7 +27,7 @@ function harness() {
 describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'claude'])('%s built-in tool contracts', protocol => {
   it('keeps drawing settings outside tool descriptions in the actual request preview', () => {
     const { engine, templates } = harness();
-    const preview = engine.previewPrompt({ task: 'writing', templates, protocol,
+    const preview = engine.previewPrompt({ task: 'architecture', templates, protocol,
       variables: { mode: 'original', instruction: '续写城门前的故事。', maxWords: '1000', context: '林舟来到城门。' },
       runtime: { illustrations: { portrait: true, cg: true } } });
     const cg = preview.tools.find(tool => tool.name === 'generate_scene_cg')!;
@@ -69,7 +69,7 @@ describe.each<ProviderProtocol>(['openai-chat', 'openai-responses', 'gemini', 'c
 it('shows the effective inherited Gemini ratio and default resolution', () => {
   const { engine, templates, settings } = harness();
   settings.imageSettings = { ...settings.imageSettings!, protocol: 'gemini', model: 'gemini-3.1-flash-image', size: '1024x1536' };
-  const preview = engine.previewPrompt({ task: 'writing', templates, protocol: 'gemini',
+  const preview = engine.previewPrompt({ task: 'architecture', templates, protocol: 'gemini',
     variables: { mode: 'original', instruction: '续写。', context: '', maxWords: '1000' }, runtime: { illustrations: { portrait: false, cg: true } } });
   const messages = preview.messages.map(message => message.content).join('\n');
   expect(messages).toContain('画幅比例 aspectRatio：固定为 2:3（由已保存尺寸 1024x1536 换算）');
@@ -80,7 +80,7 @@ it('shows the effective inherited Gemini ratio and default resolution', () => {
 it('shows effective fixed width and height for a width-height image model', () => {
   const { engine, templates, settings } = harness();
   settings.imageSettings = { ...settings.imageSettings!, protocol: 'together-images', model: 'black-forest-labs/flux.2-dev', size: '1536x1024', width: 1024 };
-  const preview = engine.previewPrompt({ task: 'writing', templates, protocol: 'openai-chat',
+  const preview = engine.previewPrompt({ task: 'architecture', templates, protocol: 'openai-chat',
     variables: { mode: 'original', instruction: '续写。', context: '', maxWords: '1000' }, runtime: { illustrations: { portrait: false, cg: true } } });
   const messages = preview.messages.map(message => message.content).join('\n');
   expect(messages).toContain('宽度 width：固定为 1024；高度 height：固定为 1024');

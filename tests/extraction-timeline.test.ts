@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractionContext, splitExtractionBlocks } from '../server/extraction.js';
 import { Store } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { emptyState, type ExtractionResult, type Settings } from '../shared/types.js';
 
@@ -121,7 +122,7 @@ describe('extracted chapter summaries, clues and character location snapshots', 
       generateStructured: async (_provider, _request, validate) => ({ value: validate([first, second, extraction('林舟离开灯塔继续追查。')][extractionIndex++]), inputTokens: 10, outputTokens: 20 }),
     };
     const settings: Settings = { providers: [{ id: 'fixture', name: '模拟模型', protocol: 'gemini', baseUrl: 'http://unused.invalid', model: 'fixture', maxOutputTokens: 1024, contextTokens: 64000 }], writingProviderId: 'fixture', planningProviderId: 'fixture', extractionProviderId: 'fixture' };
-    const engine = new StoryEngine(store, () => settings, models); engines.push(engine); engine.start();
+    const engine = new StoryEngine(store, () => settings, withArchitecture(models)); engines.push(engine); engine.start();
     const waitForJob = async (id: string) => {
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline && !['completed', 'failed'].includes(engine.listJobs().find(item => item.id === id)!.status)) await new Promise(resolve => setTimeout(resolve, 5));

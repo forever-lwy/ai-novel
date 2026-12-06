@@ -34,10 +34,10 @@ function localOverrides(settings: Settings): ProjectSettingsOverrides {
     tasks[role] = { ...projectModelSettings(settings, role), model: `project-${role}`, modelParameters: [{ ...defaultModelParameters(), role, providerId: 'mock', model: `project-${role}`, temperature: 0.4 }] };
   }
   tasks.writing!.writing = { maxToolRounds: 35, recentChapterCount: 7 };
-  tasks.recall!.recall = { maxChapters: 8 };
+  tasks.architecture!.architecture = { maxChapters: 8, maxToolRounds: 35 };
   tasks.extraction!.extraction = { outputMode: 'structured', autoRetry: false, maxRetries: 1, retryDelayMs: 0 };
   const promptTemplates = structuredClone(settings.promptTemplates!);
-  for (const task of ['writing', 'extraction', 'compression', 'image', 'recall'] as const) {
+  for (const task of ['writing', 'extraction', 'compression', 'image', 'architecture'] as const) {
     const preset = promptTemplates.presets[task].find(preset => preset.id === promptTemplates.selected[task])!;
     preset.blocks.push({ id: `project-${task}`, name: '作品规则', role: 'system', enabled: true, content: `PROJECT_${task} {{projectTitle}}` });
   }
@@ -82,13 +82,13 @@ it('isolates each opted-in group, keeps connections global and restores inherita
   expect(effective.writingModel).toBe('project-writing'); expect(effective.planningModel).toBe('planning-next');
   expect(effective.taskSettings!.extraction.outputMode).toBe('structured');
   expect(effective.taskSettings!.writing).toEqual({ maxToolRounds: 35, recentChapterCount: 7 });
-  expect(effective.recallModel).toBe('project-recall'); expect(effective.taskSettings!.recall).toEqual({ maxChapters: 8 });
+  expect(effective.architectureModel).toBe('project-architecture'); expect(effective.taskSettings!.architecture).toEqual({ maxChapters: 8, maxToolRounds: 35 });
   expect(effective.providers[0]).toMatchObject({ baseUrl: changed.providers[0].baseUrl, apiKey: 'new-fixture-secret' });
   expect(effective.imageSettings!.stylePrompt).toBe('本作品水彩画风');
   expect(ctx.settings.get(other.id).writingModel).toBe('global-next');
   const reset = await ctx.save({}, saved.json().revision); expect(reset.statusCode).toBe(200);
   expect(reset.json().effective.writingModel).toBe('global-next'); expect(reset.json().overrides).toEqual({});
-  expect(reset.json().effective.recallModel).toBe('global-recall'); expect(reset.json().effective.taskSettings.recall).toEqual({ maxChapters: 5 });
+  expect(reset.json().effective.architectureModel).toBe('global-architecture'); expect(reset.json().effective.taskSettings.architecture).toEqual({ maxChapters: 5 });
 });
 
 it('inherits writing controls for legacy model overrides and isolates new writing and extraction groups', async () => {
@@ -116,18 +116,18 @@ it('inherits writing controls for legacy model overrides and isolates new writin
   expect(reset.json().effective.taskSettings.extraction).toEqual(extraction.extraction);
 });
 
-it('preserves recall presets and selections when an older client saves global or project prompts', async () => {
+it('preserves architecture presets and selections when an older client saves global or project prompts', async () => {
   const ctx = await context();
   const settings = ctx.settings.public();
   const prompts = settings.promptTemplates!;
-  prompts.presets.recall.push({ ...structuredClone(prompts.presets.recall[0]), id: 'global-recall', name: '全局选章规则' });
-  prompts.selected.recall = 'global-recall';
+  prompts.presets.architecture.push({ ...structuredClone(prompts.presets.architecture[0]), id: 'global-architecture', name: '全局选章规则' });
+  prompts.selected.architecture = 'global-architecture';
   expect((await ctx.app.inject({ method: 'PUT', url: '/api/settings', cookies: ctx.cookies, payload: settings })).statusCode).toBe(200);
   const local = structuredClone(prompts);
-  local.presets.recall[1].id = 'project-recall'; local.presets.recall[1].name = '作品选章规则'; local.selected.recall = 'project-recall';
+  local.presets.architecture[1].id = 'project-architecture'; local.presets.architecture[1].name = '作品选章规则'; local.selected.architecture = 'project-architecture';
   const projectSave = await ctx.save({ promptTemplates: local }); expect(projectSave.statusCode).toBe(200);
-  const { recall: _catalog, ...presets } = prompts.presets;
-  const { recall: _selection, ...selected } = prompts.selected;
+  const { architecture: _catalog, ...presets } = prompts.presets;
+  const { architecture: _selection, ...selected } = prompts.selected;
   const old = { ...prompts, presets, selected };
   const legacySave = await ctx.app.inject({ method: 'PUT', url: '/api/settings', cookies: ctx.cookies, payload: { ...settings, promptTemplates: old } });
   expect(legacySave.statusCode).toBe(200); expect(legacySave.json().promptTemplates).toEqual(prompts);
@@ -137,8 +137,8 @@ it('preserves recall presets and selections when an older client saves global or
   const backup = ctx.store.exportProject(ctx.project.id);
   const restored = ctx.store.restoreProject({ ...backup, projectSettings: { promptTemplates: old } });
   const upgraded = ctx.settings.get(restored.id).promptTemplates!;
-  expect(upgraded.selected).toEqual({ ...selected, recall: 'default-recall' });
-  expect(upgraded.presets.recall[0].generalPresetId).toBeUndefined();
+  expect(upgraded.selected).toEqual({ ...selected, architecture: 'default-architecture' });
+  expect(upgraded.presets.architecture[0].generalPresetId).toBeUndefined();
   expect(upgraded.general).toEqual(old.general);
 });
 
@@ -234,7 +234,7 @@ it('routes writing, automatic naming, extraction and compression through the own
     generateText: vi.fn(async (provider, request) => { calls.push({ provider, request }); return { text: '旅人走进长街。', inputTokens: 3, outputTokens: 4 }; }),
     generateStructured: vi.fn(async (provider, request, validate) => {
       calls.push({ provider, request });
-      const value = request.system.includes('# 章节自动命名') ? { title: '长街' } : provider.model.endsWith('planning') ? { text: '旅人入城。' } : { summary: '旅人走进长街，寻找远处的城门。', entities: [], relations: [], foreshadows: [] };
+      const value = request.finalTurnOnly ? { outline: '先辨认来客，再推开城门。', chapterKeys: [] } : request.system.includes('# 章节自动命名') ? { title: '长街' } : provider.model.endsWith('planning') ? { text: '旅人入城。' } : { summary: '旅人走进长街，寻找远处的城门。', entities: [], relations: [], foreshadows: [] };
       return { value: validate(value), inputTokens: 3, outputTokens: 4 };
     }),
   };
@@ -245,18 +245,18 @@ it('routes writing, automatic naming, extraction and compression through the own
   expect((await terminal(engine, extract.id)).status).toBe('completed');
   const compression = engine.enqueue(ctx.project.mainBranchId, 'plan', { baseRevisionId: ctx.store.getBranch(ctx.project.mainBranchId).revisionId, purpose: 'compress-summary' });
   expect((await terminal(engine, compression.id)).status).toBe('completed');
-  expect(calls.map(call => call.provider.model)).toEqual(['project-writing', 'project-writing', 'project-extraction', 'project-planning']);
+  expect(calls.map(call => call.provider.model)).toEqual(['project-architecture', 'project-writing', 'project-writing', 'project-extraction', 'project-planning']);
   expect(calls.every(call => call.provider.temperature === 0.4)).toBe(true);
-  for (const [index, task] of [[0, 'writing'], [2, 'extraction'], [3, 'compression']] as const) expect(JSON.stringify(calls[index].request)).toContain(`PROJECT_${task} 作品甲`);
+  for (const [index, task] of [[0, 'architecture'], [1, 'writing'], [3, 'extraction'], [4, 'compression']] as const) expect(JSON.stringify(calls[index].request)).toContain(`PROJECT_${task} 作品甲`);
   expect(calls[0].request.tools!.some(tool => tool.name === 'generate_scene_cg')).toBe(false);
   expect(calls[0].request.maxToolRounds).toBe(35);
-  expect(calls[2].request.structuredOutput?.mode).toBe('json_schema');
+  expect(calls[3].request.structuredOutput?.mode).toBe('json_schema');
   const inherited = engine.enqueue(other.mainBranchId, 'generate', { baseRevisionId: ctx.store.getBranch(other.mainBranchId).revisionId, mode: 'original', title: '已有题名' });
   expect((await terminal(engine, inherited.id)).status).toBe('completed');
   const otherExtraction = engine.listJobs(other.id).find(job => job.kind === 'extract')!; await terminal(engine, otherExtraction.id);
-  expect(calls[4].provider.model).toBe('global-writing'); expect(JSON.stringify(calls[4].request)).not.toContain('PROJECT_writing');
-  expect(calls[4].request.maxToolRounds).toBe(6);
-  expect(calls[4].request.tools!.some(tool => tool.name === 'generate_scene_cg')).toBe(true);
+  expect(calls[5].provider.model).toBe('global-architecture'); expect(JSON.stringify(calls[5].request)).not.toContain('PROJECT_writing');
+  expect(calls[5].request.maxToolRounds).toBe(6);
+  expect(calls[5].request.tools!.some(tool => tool.name === 'generate_scene_cg')).toBe(true);
 });
 
 it('uses project image configuration and passes effective prompt and text-model settings to the optimizer', async () => {

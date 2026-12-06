@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { buildApp } from '../server/app.js';
 import type { ExtractionResult, ModelRequest, Settings, WritingActivity, WritingEvent } from '../shared/types.js';
@@ -19,7 +20,7 @@ const terminal = (engine: StoryEngine, id: string) => until(() => engine.listJob
 function models(write: (request: ModelRequest) => Promise<string>): TextModels {
   return { generateText: vi.fn(async (_provider, request) => ({ text: await write(request), inputTokens: 10, outputTokens: 20 })), generateStructured: vi.fn(async (_provider, _request, validate) => ({ value: validate(extraction()), inputTokens: 3, outputTokens: 4 })) };
 }
-function harness(model: TextModels) { const store = new Store(mkdtempSync(join(tmpdir(), 'novel-activity-'))); stores.push(store); const project = store.createProject({ title: '写作活动' }); const engine = new StoryEngine(store, settings, model); engines.push(engine); engine.start(); return { store, project, engine }; }
+function harness(model: TextModels) { const store = new Store(mkdtempSync(join(tmpdir(), 'novel-activity-'))); stores.push(store); const project = store.createProject({ title: '写作活动' }); const engine = new StoryEngine(store, settings, withArchitecture(model)); engines.push(engine); engine.start(); return { store, project, engine }; }
 function start(context: ReturnType<typeof harness>) { return context.engine.enqueue(context.project.mainBranchId, 'generate', { title: '新章节', baseRevisionId: context.store.getBranch(context.project.mainBranchId).revisionId, mode: 'original', instruction: '写下一章' }); }
 const activityEvents = (events: WritingEvent[]): WritingActivity[] => events.flatMap(event => event.type === 'activity' ? [event.activity] : []);
 
@@ -202,7 +203,7 @@ describe('author writing activity persistence and streaming', () => {
     });
     const context = harness(model); const writing = start(context); await began.promise; await context.engine.close();
     expect(context.engine.writingSnapshot(writing.id)).toMatchObject({ job: { status: 'paused' }, activities: [{ status: 'failed', error: expect.stringContaining('服务已停止') }] });
-    const replacement = new StoryEngine(context.store, settings, model); engines.push(replacement); replacement.start();
+    const replacement = new StoryEngine(context.store, settings, withArchitecture(model)); engines.push(replacement); replacement.start();
     expect(replacement.listWritingActivities(writing.id)).toMatchObject([{ text: '服务停止前的思考。' }]);
     expect(model.generateText).toHaveBeenCalledTimes(1);
   });
@@ -290,7 +291,7 @@ describe('author-only activity API and SSE', () => {
     context.settings.save(settings());
     const began = deferred<void>(); const finish = deferred<void>();
     const model = models(async request => { request.onActivity?.({ type: 'thinking', id: 'live-thought', text: '核对故事资料。' }); request.onActivity?.({ type: 'tool_call', id: 'live-tool', name: 'search_story', arguments: { q: '旧桥' } }); request.onTextDelta?.('旅人来到桥边。'); began.resolve(); await pending(finish.promise, request.signal); return '旅人来到桥边。'; });
-    (context.engine as unknown as { models: TextModels }).models = model;
+    (context.engine as unknown as { models: TextModels }).models = withArchitecture(model);
     const loginResponse = await context.app.inject({ method: 'POST', url: '/api/auth/login', payload: { password: 'activity-http-test-password' } }); const cookies = { session: loginResponse.cookies.find(cookie => cookie.name === 'session')!.value };
     const project = context.store.createProject({ title: '活动实时流' }); const writing = context.engine.enqueue(project.mainBranchId, 'generate', { title: '新章节', baseRevisionId: context.store.getBranch(project.mainBranchId).revisionId, mode: 'original', instruction: '写下一章' });
     const response = context.app.inject({ url: `/api/jobs/${writing.id}/events?view=author`, cookies });

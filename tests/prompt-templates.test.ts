@@ -37,7 +37,7 @@ describe('editable task prompt templates', () => {
     expect(request.responseCarrier).toBeUndefined();
     expect(request.runtimeBlocks).toContainEqual(expect.objectContaining({ name: '正文普通文本通道规则', content: expect.stringContaining('本次使用普通文本交付') }));
     expect(request.system).toContain('以这里的实际通道为准');
-    expect(request.system).toContain('正文只写故事，工具参数和结果不写入正文');
+    expect(request.system).toContain('只输出本轮新增故事');
     const inherited = compileTaskPrompt(defaultPromptTemplates(), 'writing', variables);
     expect(inherited.responseCarrier).toBeDefined();
     expect(inherited.runtimeBlocks.some(block => block.name === '正文普通文本通道规则')).toBe(false);
@@ -148,7 +148,7 @@ describe('editable task prompt templates', () => {
     expect(request.messages.filter(message => message.role === 'user')).toHaveLength(1);
     expect([...request.messages].reverse().find(message => message.role === 'user')?.content).toContain('选择登船');
     expect(request.system).toContain('必须调用 ask_user');
-    expect(request.system).toContain('请求人物立绘');
+    expect(request.system).not.toContain('请求人物立绘');
     expect(request.system).not.toContain('请求一次场景 CG');
     expect(request.messages).not.toContainEqual(expect.objectContaining({ content: '未启用' }));
     expect(settings.presets.writing[0].blocks[0].content).toBe('{{context}}');

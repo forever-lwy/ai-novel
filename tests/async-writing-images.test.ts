@@ -41,16 +41,20 @@ function harness(requests: WritingImageRequest[] = [cg()], text = prose, options
   const writing = gate(); let textRequest: ModelRequest | undefined; let turns = 0;
   const models: TextModels = {
     generateText: vi.fn(async (_provider, request) => {
-      textRequest = request; const first = turns++ === 0;
-      if (first) for (const image of requests) {
-        const tool = request.tools!.find(tool => tool.name === (image.kind === 'portrait' ? 'generate_character_portrait' : 'generate_scene_cg'))!;
-        await tool.execute(image.kind === 'portrait' ? { name: image.name, description: image.description } : { prompt: image.prompt, sceneDescription: image.sceneDescription, sourceText: image.sourceText, referenceNames: image.referenceNames });
-      }
+      const first = turns++ === 0;
       request.onTextDelta?.(text);
       if (first) await interruptible(writing.promise, request.signal);
       return { text, inputTokens: 2, outputTokens: 3 };
     }),
     generateStructured: vi.fn(async (_provider, request, validate) => {
+      if (request.finalTurnOnly) {
+        textRequest = request;
+        if (!turns) for (const image of requests) {
+          const tool = request.tools!.find(tool => tool.name === (image.kind === 'portrait' ? 'generate_character_portrait' : 'generate_scene_cg'))!;
+          await tool.execute(image.kind === 'portrait' ? { name: image.name, description: image.description } : { prompt: image.prompt, sceneDescription: image.sceneDescription, sourceText: image.sourceText, referenceNames: image.referenceNames });
+        }
+        return { value: validate({ outline: '本轮场景安排', chapterKeys: [] }), inputTokens: 2, outputTokens: 1 };
+      }
       if (request.system.includes('独立的插画定位任务')) {
         if (options.placementGate) await interruptible(options.placementGate, request.signal);
         if (options.placementFailure) throw new Error('模拟定位模型失败');

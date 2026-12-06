@@ -36,7 +36,9 @@ async function upstream(reply: (path: string, body: GeminiBody, index: number) =
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString()) as GeminiBody;
-    const path = request.url!; calls.push({ path, body });
+    const path = request.url!;
+    if (JSON.stringify(body).includes('# 章节架构')) { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(gemini(JSON.stringify({ outline: '靠近灯塔，确认来人。', chapterKeys: [] })))); return; }
+    calls.push({ path, body });
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify(reply(path, body, calls.length - 1)));
   });
@@ -214,6 +216,6 @@ describe('single-request context and output limits', () => {
     expect(fixture.calls.map(call => call.path.split('/').at(-1))).toEqual(['shared-model:streamGenerateContent?alt=sse', 'shared-model:streamGenerateContent?alt=sse', 'shared-model:streamGenerateContent?alt=sse']);
     expect(fixture.calls.map(call => call.body.generationConfig.maxOutputTokens)).toEqual([8192, 2048, 64000]);
     const capturedLimits = Object.fromEntries([planJob.id, job.id, background.id].flatMap(id => ctx.engine.listOutputs(id)).map(output => [output.stage, JSON.parse(ctx.store.outputs.get(output.id)!.request!.body).generationConfig.maxOutputTokens]));
-    expect(capturedLimits).toEqual({ compression: 8192, writing: 2048, extraction: 64000 });
+    expect(capturedLimits).toEqual({ compression: 8192, architecture: 2048, writing: 2048, extraction: 64000 });
   });
 });

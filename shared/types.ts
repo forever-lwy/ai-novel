@@ -47,7 +47,7 @@ export interface ModelParameters {
   claudeThinking?: { type: 'disabled' } | { type: 'enabled'; budgetTokens: number } | { type: 'adaptive' };
   claudeEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 }
-export type ModelRole = 'writing' | 'planning' | 'extraction' | 'recall';
+export type ModelRole = 'architecture' | 'writing' | 'planning' | 'extraction' | 'imagePlacement';
 /** Missing role is accepted only when upgrading parameters shared by older settings. */
 export interface ModelParameterProfile extends ModelParameters { role?: ModelRole; providerId: string; model: string }
 export interface ProviderConfig extends ModelParameters {
@@ -57,7 +57,7 @@ export interface ProviderConfig extends ModelParameters {
 /** Generation fields and model are accepted only when upgrading older settings. */
 export type ProviderConnection = Omit<ProviderConfig, keyof ModelParameters | 'model'> & Partial<ModelParameters> & { model?: string; hasUrlCredentials?: boolean };
 export interface ProviderModel { id: string; name?: string }
-export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'recall' | 'authorStyle' | 'chapterNaming' | 'chapterTitles' | 'chapterRule' | 'imagePlacement';
+export type PromptTask = 'writing' | 'extraction' | 'compression' | 'image' | 'architecture' | 'authorStyle' | 'chapterNaming' | 'chapterTitles' | 'chapterRule' | 'imagePlacement';
 export type PromptScope = PromptTask | 'general';
 export type WritingOutputMode = 'text' | 'tool';
 export type PromptFeature = 'snow' | 'literal' | 'tavern' | 'cot-three' | 'cot-single' | 'defense-normal' | 'defense-laoda' | 'defense-v08';
@@ -65,11 +65,11 @@ export type PromptTextFilter = 'dramatron' | 'v08' | 'reborn' | 'tavern';
 /** A result tool coexists with real tools; archive moves the initial text into its description. */
 export interface ResponseCarrier { name: string; field: string; archive?: boolean }
 export interface PromptMessage { role: 'system' | 'user' | 'assistant'; content: string; carrierPart?: 'guide' | 'description' | 'field'; tavernDialogue?: boolean; archiveInstruction?: 'delivery' | 'jsonDelivery' | 'request' }
-export interface PromptBlock extends PromptMessage { id: string; name: string; enabled: boolean; modes?: Mode[]; tasks?: (PromptTask | 'planning')[]; feature?: PromptFeature; slot?: 'task'; runtimeKey?: import('./prompt-runtime.js').RuntimePromptKey; taskPosition?: number }
+export interface PromptBlock extends PromptMessage { id: string; name: string; enabled: boolean; modes?: Mode[]; tasks?: (PromptTask | 'planning' | 'recall')[]; feature?: PromptFeature; slot?: 'task'; runtimeKey?: import('./prompt-runtime.js').RuntimePromptKey; taskPosition?: number }
 export interface PromptPreset { id: string; name: string; blocks: PromptBlock[]; variables?: Record<string, string>; useGeneral?: boolean; generalPresetId?: string; writingOutputMode?: WritingOutputMode; toolTransport?: boolean; textFilter?: PromptTextFilter; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn' }
-export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<Exclude<PromptTask, 'recall' | 'authorStyle'>, number>>; catalogCleanupVersion?: number }
+export interface PromptTemplateSettings { presets: Record<PromptTask, PromptPreset[]> & { planning?: PromptPreset[]; recall?: PromptPreset[] }; selected: Record<PromptTask, string> & { planning?: string; recall?: string }; general?: { presets: PromptPreset[]; selected: string; catalogVersion?: number }; taskCatalogVersions?: Partial<Record<Exclude<PromptTask, 'architecture' | 'authorStyle'>, number>>; catalogCleanupVersion?: number }
 /** Frozen catalog snapshots predate the image task. */
-export type LegacyPromptTemplateSettings = Omit<PromptTemplateSettings, 'presets' | 'selected'> & { presets: Record<'writing' | 'extraction' | 'compression', PromptPreset[]> & { planning?: PromptPreset[] }; selected: Record<'writing' | 'extraction' | 'compression', string> & { planning?: string } };
+export type LegacyPromptTemplateSettings = Omit<PromptTemplateSettings, 'presets' | 'selected'> & { presets: Record<'writing' | 'extraction' | 'compression', PromptPreset[]> & { planning?: PromptPreset[]; recall?: PromptPreset[] }; selected: Record<'writing' | 'extraction' | 'compression', string> & { planning?: string; recall?: string } };
 export interface ImageSettings {
   providerId: string; model: string; protocol: 'openai-images' | 'gemini' | 'together-images'; size: string;
   quality: 'auto' | 'low' | 'medium' | 'high' | 'standard' | 'hd' | 'xhigh' | 'max'; stylePrompt: string; autoPortrait: boolean; autoCG: boolean; timeoutMs: number;
@@ -90,24 +90,24 @@ export interface ImageGenerateInput { baseRevisionId: string; kind: StoryImageKi
 export interface WritingImageRequest { kind: 'portrait' | 'cg'; name?: string; description: string; imageId?: string; updateExisting?: boolean; reuseImageId?: string; sourceText?: string; sceneDescription?: string; prompt?: string; referenceNames?: string[]; parameters?: ImageResolvedParameters }
 export type ExtractionOutputMode = 'prompt' | 'structured' | 'tool';
 export interface WritingTaskSettings { maxToolRounds?: number; recentChapterCount: number }
-export interface RecallTaskSettings { maxChapters: number }
+export interface ArchitectureTaskSettings { maxChapters: number; maxToolRounds?: number }
 export interface TaskSettings {
   /** Older settings omit this group; normalizeTaskSettings supplies its defaults. */
   writing?: WritingTaskSettings;
-  recall?: RecallTaskSettings;
+  architecture?: ArchitectureTaskSettings;
   extraction: { outputMode?: ExtractionOutputMode; autoRetry: boolean; maxRetries: number; retryDelayMs: number };
   /** Accepted only for older settings; never used by current tasks. */
   planning?: { enabled: boolean; mode: 'separate' | 'tool' };
 }
-export interface Settings { providers: ProviderConnection[]; writingProviderId: string; planningProviderId: string; extractionProviderId: string; recallProviderId?: string; writingModel?: string; planningModel?: string; extractionModel?: string; recallModel?: string; modelParameters?: ModelParameterProfile[]; promptTemplates?: PromptTemplateSettings; imageSettings?: ImageSettings; taskSettings?: TaskSettings }
+export interface Settings { providers: ProviderConnection[]; writingProviderId: string; planningProviderId: string; extractionProviderId: string; architectureProviderId?: string; imagePlacementProviderId?: string; writingModel?: string; planningModel?: string; extractionModel?: string; architectureModel?: string; imagePlacementModel?: string; modelParameters?: ModelParameterProfile[]; promptTemplates?: PromptTemplateSettings; imageSettings?: ImageSettings; taskSettings?: TaskSettings }
 /** Missing groups inherit the current global settings; provider connections are always global. */
-export interface ProjectModelSettings { providerId: string; model: string; modelParameters: ModelParameterProfile[]; writing?: WritingTaskSettings; recall?: RecallTaskSettings; extraction?: TaskSettings['extraction'] }
+export interface ProjectModelSettings { providerId: string; model: string; modelParameters: ModelParameterProfile[]; writing?: WritingTaskSettings; architecture?: ArchitectureTaskSettings; extraction?: TaskSettings['extraction'] }
 export interface ProjectSettingsOverrides { tasks?: Partial<Record<ModelRole, ProjectModelSettings>>; promptTemplates?: PromptTemplateSettings; imageSettings?: ImageSettings }
 export interface ProjectSettingsRecord { revision: string; overrides: ProjectSettingsOverrides }
 export interface ProjectSettingsView extends ProjectSettingsRecord { global: Settings; effective: Settings }
 export type JobKind = 'import' | 'extract' | 'generate' | 'plan' | 'image-placement';
 export type JobStatus = 'queued' | 'running' | 'paused' | 'failed' | 'completed' | 'cancelled' | 'stale';
-export interface Job { id: string; projectId: string; branchId: string; kind: JobKind; status: JobStatus; baseRevisionId: string; progress: number; total: number; message: string; error?: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean; createdAt: string; updatedAt: string; payload: Record<string, unknown>; generatedChapterId?: string; canResumeDraft?: boolean; canResumeTools?: boolean; chapterStartChoiceId?: string; title?: string; purpose?: 'compress-summary'; generationInput?: Pick<GenerateInput, 'mode' | 'instruction' | 'maxWords' | 'title' | 'rpg' | 'authorId'>; pendingChoice?: RpgChoice }
+export interface Job { id: string; projectId: string; branchId: string; kind: JobKind; status: JobStatus; baseRevisionId: string; progress: number; total: number; message: string; error?: string; inputTokens: number; outputTokens: number; usageEstimated?: boolean; createdAt: string; updatedAt: string; payload: Record<string, unknown>; generatedChapterId?: string; canResumeDraft?: boolean; canResumeArchitecture?: boolean; canResumeTools?: boolean; chapterStartChoiceId?: string; title?: string; purpose?: 'compress-summary'; generationInput?: Pick<GenerateInput, 'mode' | 'instruction' | 'maxWords' | 'title' | 'rpg' | 'authorId'>; pendingChoice?: RpgChoice }
 export type ThinkingSource = 'native' | 'preset';
 export type ModelActivityEvent = { type: 'thinking'; id: string; text: string; thinkingSource?: ThinkingSource } | { type: 'thinking_done'; id: string } | { type: 'thinking_usage'; id: string; thinkingTokens: number; afterTools: boolean } | { type: 'tool_call'; id: string; name: string; arguments: Record<string, unknown> } | { type: 'tool_result'; id: string; name: string; result?: unknown; error?: string };
 export interface WritingActivity { id: string; kind: 'thinking' | 'tool'; text?: string; thinkingSource?: ThinkingSource; /** Reported native thinking usage when the provider returned no public summary. */ thinkingTokens?: number; name?: string; arguments?: Record<string, unknown>; result?: unknown; status: 'running' | 'completed' | 'failed'; error?: string; /** UTF-16 offset in author-visible prose when this activity first appeared. */ proseOffset?: number }
@@ -146,7 +146,7 @@ export interface ModelStructuredOutput { mode: 'json_schema' | 'tool'; name: str
 /** Follow-up instructions captured with the original conversation. Empty text disables a reminder. */
 export type TurnPromptKey = 'budget' | 'resume' | 'recovered';
 export interface TurnPrompts { review: string; budget: string; resume: string; recovered: string; order?: TurnPromptKey[] }
-export interface ModelRequest { extensionLoads?: Record<string, string>; system: string; prompt: string; messages?: PromptMessage[]; writingOutputMode?: WritingOutputMode; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn'; presetMessageCount?: number; textFilter?: PromptTextFilter; structuredOutput?: ModelStructuredOutput; signal?: AbortSignal; maxOutputTokens?: number; maxToolRounds?: number; chapterBudget?: { targetWords: number }; onRequest?: (request: ModelRequestSnapshot) => void; onResponse?: (response: CapturedModelResponse) => void; onTextDelta?: (text: string) => void; onActivity?: (event: ModelActivityEvent) => void; tools?: ModelTool[]; continuation?: ModelToolContinuation; onContinuation?: (state: ModelToolContinuation) => void | Promise<void>;
+export interface ModelRequest { finalTurnOnly?: boolean; extensionLoads?: Record<string, string>; system: string; prompt: string; messages?: PromptMessage[]; writingOutputMode?: WritingOutputMode; responseCarrier?: ResponseCarrier; messageTransform?: 'reborn'; presetMessageCount?: number; textFilter?: PromptTextFilter; structuredOutput?: ModelStructuredOutput; signal?: AbortSignal; maxOutputTokens?: number; maxToolRounds?: number; chapterBudget?: { targetWords: number }; onRequest?: (request: ModelRequestSnapshot) => void; onResponse?: (response: CapturedModelResponse) => void; onTextDelta?: (text: string) => void; onActivity?: (event: ModelActivityEvent) => void; tools?: ModelTool[]; continuation?: ModelToolContinuation; onContinuation?: (state: ModelToolContinuation) => void | Promise<void>;
   turnPrompts?: TurnPrompts;
   /** Compiled requests own the output instructions, including an author's choice to omit them. */
   compiledInstructions?: true;
@@ -154,7 +154,7 @@ export interface ModelRequest { extensionLoads?: Record<string, string>; system:
   resumeDraft?: string;
   recoveredToolResults?: Pick<WritingActivity, 'name' | 'arguments' | 'result' | 'error'>[];
 }
-export type OutputStage = 'planning' | 'compression' | 'writing' | 'chapter-title' | 'extraction' | 'image-placement' | 'recall';
+export type OutputStage = 'planning' | 'compression' | 'writing' | 'chapter-title' | 'extraction' | 'image-placement' | 'architecture' | 'recall';
 export interface OutputIssue { path: string; message: string; paragraph?: number; quote?: string; sourceText?: string }
 export interface ModelOutputRecord extends CapturedModelResponse {
   id: string; jobId: string; projectId: string; branchId: string; baseRevisionId: string;

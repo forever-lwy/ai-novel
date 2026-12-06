@@ -164,7 +164,7 @@ for (const width of [1440, 390]) test(`改写在正式写作前召回远处原�
   const distantText = '林舟曾在远处留下半枚铜钱。\n\nDISTANT_RECALL_FULL_TEXT，暗号是月落城西。';
   let backup: Buffer;
   try {
-    const project = store.createProject({ title: `E2E 写作原文召回 ${width}`, mode: 'rewrite' });
+    const project = store.createProject({ title: `E2E 写作章节架构 ${width}`, mode: 'rewrite' });
     for (let index = 0; index < 8; index++) {
       const title = index === 0 ? '遥远的约定' : index === 7 ? '改写目标' : `中间场景${index}`;
       const text = index === 0 ? distantText : index === 7 ? targetText : `林舟路过中间场景${index}。`;
@@ -177,32 +177,42 @@ for (const width of [1440, 390]) test(`改写在正式写作前召回远处原�
     const templates = defaultPromptTemplates();
     templates.presets.writing = [{ id: 'recall-minimal', name: '省略原文的自定义提示词', useGeneral: false, writingOutputMode: 'text', blocks: [{ id: 'request', name: '本次要求', role: 'user', enabled: true, content: '{{instruction}}' }] }];
     templates.selected.writing = 'recall-minimal';
-    templates.general!.presets[0].blocks.unshift({ id: 'recall-rule', name: '召回规则', enabled: true, role: 'system', tasks: ['recall'], content: 'E2E_RECALL_FRAMEWORK {{projectTitle}}' });
-    templates.presets.recall[0].blocks[0].content += '\nE2E_RECALL_TASK';
-    const settings = { ...original, providers: [...original.providers.filter((provider: any) => provider.id !== 'recall-e2e'), { id: 'recall-e2e', name: '召回验收本地连接', protocol: 'openai-chat', baseUrl: mockUrl }], writingProviderId: 'recall-e2e', writingModel: 'recall-writer', extractionProviderId: 'recall-e2e', extractionModel: 'recall-extractor', recallProviderId: 'recall-e2e', recallModel: 'recall-selector', promptTemplates: templates, taskSettings: { ...original.taskSettings, writing: { recentChapterCount: 1 }, recall: { maxChapters: 1 } } };
+    templates.general!.presets[0].blocks.unshift({ id: 'recall-rule', name: '召回规则', enabled: true, role: 'system', tasks: ['architecture'], content: 'E2E_RECALL_FRAMEWORK {{projectTitle}}' });
+    templates.presets.architecture[0].blocks[0].content += '\nE2E_RECALL_TASK';
+    const settings = { ...original, providers: [...original.providers.filter((provider: any) => provider.id !== 'recall-e2e'), { id: 'recall-e2e', name: '召回验收本地连接', protocol: 'openai-chat', baseUrl: mockUrl }], writingProviderId: 'recall-e2e', writingModel: 'recall-writer', extractionProviderId: 'recall-e2e', extractionModel: 'recall-extractor', architectureProviderId: 'recall-e2e', architectureModel: 'recall-selector', promptTemplates: templates, taskSettings: { ...original.taskSettings, writing: { recentChapterCount: 1 }, architecture: { maxChapters: 1 } } };
     expect((await page.request.put('/api/settings', { data: settings })).ok()).toBeTruthy();
     const restored = await page.request.post('/api/restore', { multipart: { file: { name: 'recall.ai-novel.json.gz', mimeType: 'application/gzip', buffer: backup! } } });
     expect(restored.ok()).toBeTruthy(); const project = await restored.json();
     await page.goto('/'); await page.getByRole('button', { name: `打开作品 ${project.title}`, exact: true }).click();
     await page.getByRole('button', { name: '继续创作', exact: true }).click();
     const modal = page.getByRole('dialog'); await expect(modal.getByLabel('创作方式', { exact: true })).toHaveValue('rewrite');
+    await modal.getByRole('button', { name: '关闭对话框', exact: true }).click();
+    await page.getByRole('button', { name: '编辑', exact: true }).click();
+    const editor = page.getByRole('textbox', { name: '章节正文', exact: true });
+    await editor.focus(); await editor.press('Control+Home');
+    for (let index = 0; index < 3; index++) await editor.press('Shift+ArrowRight');
+    await page.getByRole('button', { name: '改写选段', exact: true }).click(); await expect(modal).toContainText('选定的 3 个字符');
     await modal.getByLabel('章节标题（可选）', { exact: true }).fill('改写后');
     await modal.getByLabel('这一次，你想写什么？', { exact: true }).fill('参考遥远的约定，改变本章的相遇方式。');
     const response = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/generate'));
     await modal.getByRole('button', { name: '开始生成', exact: true }).click(); const job = await (await response).json();
     await expect.poll(async () => (await (await page.request.get(`/api/jobs?projectId=${project.id}`)).json()).find((value: any) => value.id === job.id)?.status).toBe('completed');
     const outputs = await (await page.request.get(`/api/jobs/${job.id}/outputs`)).json();
-    expect(outputs.find((output: any) => output.stage === 'recall')).toMatchObject({ status: 'applied' });
+    expect(outputs.find((output: any) => output.stage === 'architecture')).toMatchObject({ status: 'applied' });
     const detail = await (await page.request.get(`/api/jobs/${job.id}/outputs/${outputs.find((output: any) => output.stage === 'writing').id}`)).json();
     const body = JSON.parse(detail.output.request.body); const prompt = body.messages.map((message: any) => message.content).join('\n');
     expect(prompt).toContain(targetText); expect(prompt).toContain(distantText); expect(detail.output.request.model).toBe('recall-writer');
-    const recall = await (await page.request.get(`/api/jobs/${job.id}/outputs/${outputs.find((output: any) => output.stage === 'recall').id}`)).json();
+    const recall = await (await page.request.get(`/api/jobs/${job.id}/outputs/${outputs.find((output: any) => output.stage === 'architecture').id}`)).json();
     expect(recall.output.request.model).toBe('recall-selector');
     const recallBody = JSON.parse(recall.output.request.body);
     const recallMessages = recallBody.messages.map((message: { content: string }) => message.content).join('\n');
     expect(recallMessages).toContain(`E2E_RECALL_FRAMEWORK ${project.title}`); expect(recallMessages).toContain('E2E_RECALL_TASK');
-    expect(recallBody.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['emit_complete_text']);
-    expect(prompt).not.toContain('E2E_RECALL_FRAMEWORK');
+    expect(recallBody.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual(expect.arrayContaining(['read_chapter', 'emit_complete_text']));
+    expect(prompt).not.toContain('E2E_RECALL_FRAMEWORK'); expect(body.tools).toBeUndefined();
+    expect(recallMessages).toContain('本次待替换选段'); expect(prompt).toContain('依据前情，推进到下一处转折。');
+    const savedBranch = await (await page.request.get(`/api/branches/${job.branchId}`)).json();
+    const chapter = await (await page.request.get(`/api/branches/${job.branchId}/chapters/${savedBranch.state.chapters.at(-1).id}`)).json();
+    expect(chapter.text.endsWith(targetText.slice(3))).toBe(true);
     expect((await (await page.request.get(`/api/branches/${project.mainBranchId}`)).json()).state.chapters).toHaveLength(8);
     await expect(page.getByRole('button', { name: '继续创作', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: '继续创作', exact: true }).click();
@@ -736,15 +746,17 @@ test('独立设置页面切换分类保留草稿，保存检查隐藏字段，�
     await expect(models).toBeVisible();
     await expect(prompts).toBeHidden();
     const taskTabs = settings.getByRole('tablist', { name: '任务模型分页', exact: true });
-    await expect(taskTabs.getByRole('tab')).toHaveCount(4);
+    await expect(taskTabs.getByRole('tab')).toHaveCount(5);
     await expect(models.getByRole('tabpanel')).toHaveCount(1);
     await expect(taskTabs.getByRole('tab', { selected: true })).toHaveText('正文写作');
     await taskTabs.getByRole('tab', { name: '正文写作', exact: true }).press('ArrowRight');
     await expect(taskTabs.getByRole('tab', { name: '摘要压缩', exact: true })).toBeFocused();
     await expect(models.getByRole('tabpanel', { name: '摘要压缩', exact: true })).toBeVisible();
     await taskTabs.getByRole('tab', { selected: true }).press('End');
-    await expect(models.getByRole('tabpanel', { name: '原文召回', exact: true })).toBeVisible();
+    await expect(models.getByRole('tabpanel', { name: 'CG 匹配', exact: true })).toBeVisible();
     await taskTabs.getByRole('tab', { selected: true }).press('Home');
+    await expect(models.getByRole('tabpanel', { name: '章节架构', exact: true })).toBeVisible();
+    await taskTabs.getByRole('tab', { name: '正文写作', exact: true }).click();
     await expect(models.getByRole('tabpanel', { name: '正文写作', exact: true })).toBeVisible();
     await models.getByLabel('正文写作模型名称', { exact: true }).fill('e2e-draft-writing');
     const writing = models.getByRole('region', { name: '正文写作模型设置', exact: true });
@@ -1052,7 +1064,7 @@ test('工具返回后显示实际思考用量且明确未返回摘要，刷新�
     const missing = page.locator('.writing-activity[data-kind="thinking"]').filter({ hasText: '模型思考（未返回摘要）' });
     await expect(missing).toBeVisible(); await expect(missing).toHaveJSProperty('open', false);
     await expect(page.locator('.writing-activity[data-kind="thinking"]')).toHaveCount(2);
-    await expect(missing).toHaveAttribute('data-prose-offset', String('林舟来到白石城。'.length));
+    await expect(missing).toHaveAttribute('data-prose-offset', '0');
     await missing.locator('summary').click(); await expect(missing).toContainText('116 个思考 token');
     expect(await missing.evaluate(element => element.previousElementSibling?.getAttribute('data-kind'))).toBe('tool');
     await expect(page.locator('.streaming-manuscript')).toHaveCount(0);
@@ -1073,7 +1085,7 @@ test('工具返回后显示实际思考用量且明确未返回摘要，刷新�
     expect(exported).not.toContain('116'); expect(exported).not.toContain('REVIEW_FIRST_THOUGHT');
     await page.getByRole('button', { name: '阅读视图', exact: true }).click(); await expect(missing).toHaveCount(0);
     const after = await (await page.request.get(statsUrl)).json();
-    expect((after.modelRequestsByModel['e2e-gemini-review'] || 0) - (before.modelRequestsByModel['e2e-gemini-review'] || 0)).toBe(2);
+    expect((after.modelRequestsByModel['e2e-gemini-review'] || 0) - (before.modelRequestsByModel['e2e-gemini-review'] || 0)).toBe(3);
   } finally { await page.request.put('/api/settings', { data: originalSettings }); }
 });
 
@@ -1108,7 +1120,7 @@ test('作者实时查看公开思考与工具过程，默认折叠且正文独�
     const anchored = page.locator(`.writing-activities[data-prose-offset="${'林舟来到白石城，'.length}"]`);
     await expect(anchored).toHaveCount(1);
     expect(await anchored.evaluate(element => element.previousElementSibling?.matches('.prose') && element.previousElementSibling.textContent === '林舟来到白石城，')).toBeTruthy();
-    await expect(searchTool).toHaveAttribute('data-prose-offset', String('林舟来到白石城，'.length));
+    await expect(searchTool).toHaveAttribute('data-prose-offset', '0');
     await expect(thinking.filter({ hasText: 'AUTHOR_PUBLIC_THINK_2' })).toHaveAttribute('data-prose-offset', String('林舟来到白石城，'.length));
     await expect(searchTool).toHaveJSProperty('open', false); await expect(failedTool).toHaveJSProperty('open', false);
     await searchTool.locator('summary').click();
@@ -1209,7 +1221,7 @@ test('查完原文但没有正文时遇到 HTTP 520，刷新后从已有检索�
     await expect.poll(() => visibleProse(page)).toContain('他读完手里的信，推开了门。');
     await completedJobs(page, 2);
     const stats = await (await page.request.get(mockUrl.slice(0, -3) + '/__e2e/stats')).json();
-    expect(stats.modelRequestsByModel[model]).toBe(4);
+    expect(stats.modelRequestsByModel[model]).toBe(5);
   } finally { await page.request.put('/api/settings', { data: previous }); }
 });
 
@@ -1240,7 +1252,7 @@ test('刷新后从任务页继续中断的正文，已收到的段落与续写�
     expect(prose.match(/INLINE_CONTROL_ATTEMPT_[12]/g)).toEqual(['INLINE_CONTROL_ATTEMPT_1', 'INLINE_CONTROL_ATTEMPT_2']);
     expect(prose).toContain('他继续等待新的线索。');
     const stats = await (await page.request.get(mockUrl.slice(0, -3) + '/__e2e/stats')).json();
-    expect(stats.modelRequestsByModel[model]).toBe(2);
+    expect(stats.modelRequestsByModel[model]).toBe(3);
   } finally { await page.request.put('/api/settings', { data: previous }); }
 });
 
@@ -2542,15 +2554,15 @@ test('最终提示词预览显示全部程序规则、四种协议和 RPG，且�
     const panel = page.getByTestId('prompt-templates-panel');
     await page.getByTestId('settings-page').getByRole('button', { name: '提示词编排', exact: true }).click();
     const preview = panel.getByLabel('提示词编译预览', { exact: true });
-    await expect(preview).toContainText('当前阶段只生成本章正文');
+    await expect(preview).toContainText('依据架构大纲、随附资料和作者要求直接写正文');
     await expect(preview).toContainText('## 文风与上下文');
     await panel.locator('summary').filter({ hasText: '发送的工具定义' }).click();
-    await expect(panel.getByLabel('提示词工具定义', { exact: true })).toContainText('read_text_file');
+    await expect(panel.getByLabel('提示词工具定义', { exact: true })).not.toContainText('read_text_file');
     for (const protocol of ['openai-chat', 'openai-responses', 'gemini', 'claude']) {
       await panel.getByLabel('预览接口协议', { exact: true }).selectOption(protocol);
-      await expect(preview).toContainText('当前阶段只生成本章正文');
+      await expect(preview).toContainText('依据架构大纲、随附资料和作者要求直接写正文');
       await expect(preview.locator('[data-role="system"]')).toHaveCount(['claude', 'gemini'].includes(protocol) ? 1 : 9);
-      await expect(preview).toContainText('正文只写故事');
+      await expect(preview).toContainText('只输出本轮新增故事');
       await expect(preview).not.toContainText('调用工具前结束 think/thinking 辅助块');
       await expect(preview).toContainText('不要按编号推算进度');
       expect(await preview.locator('section:not([data-role="system"])').evaluateAll(elements => elements.map(element => element.getAttribute('data-role')))).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
@@ -2605,7 +2617,7 @@ test('通用框架可跨任务编辑、独立选择和预览，工具通道真�
     for (const protocol of ['openai-chat', 'openai-responses', 'gemini', 'claude']) {
       await panel.getByLabel('预览接口协议', { exact: true }).selectOption(protocol);
       await expect(preview).toContainText('正文工具通道'); await expect(panel.getByLabel('提示词工具定义', { exact: true })).toContainText('emit_writing_response');
-      await expect(panel.getByLabel('提示词工具定义', { exact: true })).toContainText('search_story');
+      await expect(panel.getByLabel('提示词工具定义', { exact: true })).not.toContainText('search_story');
     }
     await page.screenshot({ path: testInfo.outputPath('general-tool-preset-desktop.png'), animations: 'disabled' });
     await page.setViewportSize({ width: 390, height: 844 }); await panel.getByLabel('正文输出通道', { exact: true }).scrollIntoViewIfNeeded();
@@ -2621,9 +2633,9 @@ test('通用框架可跨任务编辑、独立选择和预览，工具通道真�
     const text = await visibleProse(page); expect(text).toContain('林舟来到城门前。'); expect(text).not.toContain('argumentsJson'); expect(text).not.toContain('toolResults'); expect(text).not.toContain('辅助场景核对'); expect(text).not.toContain('<thinking>');
     const jobs = await (await page.request.get('/api/jobs?view=author')).json(); const written = jobs.find((value: any) => value.kind === 'generate' && value.branchId === branchId);
     const activities = await (await page.request.get(`/api/jobs/${written.id}/activities?view=author`)).json(); expect(activities.some((value: any) => value.name === 'search_story' && value.status === 'completed')).toBe(true);
-    expect(activities.filter((value: any) => value.thinkingSource === 'preset').map((value: any) => value.text)).toEqual(['辅助场景核对', '辅助场景核对']);
+    expect(activities.filter((value: any) => value.thinkingSource === 'preset').map((value: any) => value.text)).toEqual(['辅助场景核对']);
     const thoughts = page.locator('.writing-activity[data-thinking-source="preset"]');
-    await expect(thoughts).toHaveCount(2); await expect(thoughts.first().locator('summary')).toContainText('预设思考（非原生）');
+    await expect(thoughts).toHaveCount(1); await expect(thoughts.first().locator('summary')).toContainText('预设思考（非原生）');
     await thoughts.first().locator('summary').click(); await expect(thoughts.first().locator('.writing-thinking')).toHaveText('辅助场景核对');
   } finally { await page.request.put('/api/settings', { data: previous }); }
 });
@@ -2740,7 +2752,7 @@ test('新版通用与四任务默认可选、资料预览可读，旧版本保�
     await expect(preview).not.toContainText('<interaction_history>');
     await panel.locator('summary').filter({ hasText: '发送的工具定义' }).click();
     const tools = panel.getByLabel('提示词工具定义', { exact: true });
-    await expect(tools).toContainText('search_story');
+    await expect(tools).not.toContainText('search_story');
     await expect(tools).not.toContainText('最新正文结尾');
     await expect(tools).not.toContainText('不要等待');
     for (const [task, label] of [['writing', '正文写作'], ['extraction', '资料提取'], ['compression', '摘要压缩'], ['image', '生图提示词']] as const) {
@@ -2796,7 +2808,7 @@ test('四份原版结构从文件导入后能查看真实工具与消息重排�
       if (carrier.archive) { await expect(panel.getByLabel('提示词工具定义', { exact: true })).toContainText('最新正文结尾'); await expect(preview).not.toContainText('<interaction_history>'); }
     }
     for (const protocol of ['openai-chat', 'openai-responses', 'gemini', 'claude']) {
-      await panel.getByLabel('预览接口协议', { exact: true }).selectOption(protocol); await expect(panel.getByLabel('提示词工具定义', { exact: true })).toContainText('search_story');
+      await panel.getByLabel('预览接口协议', { exact: true }).selectOption(protocol); await expect(panel.getByLabel('提示词工具定义', { exact: true })).not.toContainText('search_story');
       await expect(preview).toContainText('emit_complete_text');
     }
     await panel.getByLabel('预览搭配的任务', { exact: true }).selectOption('image');
@@ -2822,12 +2834,12 @@ test('中性原生结果工具流式写作保留真实查询和预设思考，�
     await expect.poll(() => visibleProse(page)).toContain('林舟走进白石城'); const branchId = await currentBranchId(page);
     await expect.poll(async () => (await (await page.request.get(`/api/branches/${branchId}?view=author`)).json()).state.chapters[0]?.status).toBe('ready');
     const prose = await visibleProse(page); expect(prose).toContain('林舟来到城门前。'); expect(prose).not.toMatch(/NATIVE_CHECK|辅助摘要|game>|draft>/);
-    await expect(page.locator('.writing-activity[data-thinking-source="preset"]')).toHaveCount(2); await expect(page.locator('.writing-activity[data-kind="tool"]').filter({ hasText: 'search_story' })).toHaveCount(1);
+    await expect(page.locator('.writing-activity[data-thinking-source="preset"]')).toHaveCount(1); await expect(page.locator('.writing-activity[data-kind="tool"]').filter({ hasText: 'search_story' })).toHaveCount(1);
     await page.screenshot({ path: testInfo.outputPath('native-carrier-writing.png'), animations: 'disabled' });
     await page.reload(); await page.getByRole('button', { name: '打开作品 E2E 原生结果工具', exact: true }).click();
     await expect.poll(() => visibleProse(page)).toContain('林舟走进白石城'); expect(await visibleProse(page)).not.toContain('辅助摘要');
     await showGenerationProcess(page);
-    await expect(page.locator('.writing-activity[data-thinking-source="preset"]')).toHaveCount(2);
+    await expect(page.locator('.writing-activity[data-thinking-source="preset"]')).toHaveCount(1);
   } finally { await page.request.put('/api/settings', { data: previous }); }
 });
 
@@ -2874,7 +2886,7 @@ test('Gemini 工具参数流式开关保存与清除，正文在完整响应前�
     expect(activities.some((activity: any) => activity.kind === 'thinking' && activity.text?.includes('STREAM_ARGS_NATIVE_THOUGHT'))).toBe(true);
     expect(activities.some((activity: any) => activity.kind === 'thinking' && activity.thinkingSource === 'preset' && activity.text?.includes('STREAM_ARGS_PRESET_NOTE'))).toBe(true);
     expect(await visibleProse(page)).not.toMatch(/STREAM_ARGS|辅助摘要|partialArgs/);
-    const after = await (await page.request.get(`${fixture}/__e2e/stats`)).json(); expect((after.modelRequestsByModel['e2e-gemini-args'] || 0) - (before.modelRequestsByModel['e2e-gemini-args'] || 0)).toBe(2);
+    const after = await (await page.request.get(`${fixture}/__e2e/stats`)).json(); expect((after.modelRequestsByModel['e2e-gemini-args'] || 0) - (before.modelRequestsByModel['e2e-gemini-args'] || 0)).toBe(3);
     const exported = await (await page.request.get(`/api/branches/${branchId}/export`)).text(); expect(exported).toContain('他推开城门'); expect(exported).not.toMatch(/STREAM_ARGS|辅助摘要|partialArgs/);
     await page.reload(); await page.getByRole('button', { name: '打开作品 E2E Gemini 参数分片', exact: true }).click(); await expect.poll(() => visibleProse(page)).toContain('他推开城门'); await expect(page.locator('.writing-activity')).toHaveCount(4);
     await page.getByRole('button', { name: '阅读视图', exact: true }).click(); await expect(page.locator('.writing-activity')).toHaveCount(0); await expect.poll(() => visibleProse(page)).toContain('他推开城门');
@@ -3072,7 +3084,7 @@ test('生图设置、自动人物与场景工具、全文选段 CG、重绘参�
     const automaticCG = automatic.find((image: StoryImage) => image.kind === 'cg');
     expect(automaticCG.promptSource).toBe('writing'); expect(automaticCG.prompt).toContain('WRITER_DIRECT_CG'); expect(automaticCG.storyContext).toBeUndefined();
     await openChapterImageGroup(page, automaticCG); await page.locator(`.chapter-images [data-image-id="${automaticCG.id}"]`).getByRole('button', { name: '生图详情', exact: true }).click();
-    await expect(modal).toContainText('写作 AI 生成的生图提示词'); await expect(modal).toContainText('没有再次调用提示词优化模型'); await modal.getByRole('button', { name: '关闭图片查看器', exact: true }).click();
+    await expect(modal).toContainText('本章生成时提交的生图提示词'); await expect(modal).toContainText('没有再次调用提示词优化模型'); await modal.getByRole('button', { name: '关闭图片查看器', exact: true }).click();
     await page.getByRole('button', { name: '生成本章 CG', exact: true }).click(); await modal.getByRole('button', { name: '开始绘制', exact: true }).click();
     await expect.poll(async () => (await listImages()).filter((image: StoryImage) => image.status === 'completed').length).toBe(3);
     await selectProseRange(page.locator('.prose p').first(), 3, 17);

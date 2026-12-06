@@ -8,7 +8,7 @@ export const WRITING_TOOL_INSTRUCTION = `# 正文工具通道
 - prose 包含本轮新增正文，可以为空，按本次任务要求的格式填写。工具参数、结果和玩家回答不写入 prose。
 - toolCalls 按实际执行顺序填写 name 和 argumentsJson；argumentsJson 是该工具参数的完整 JSON 对象字符串，必须符合下方工具说明中的参数结构。
 - 工具说明由程序提供。不得调用未提供的工具，不得自己填写工具返回或玩家回答。
-- 查询、插画和 ask_user 均通过 toolCalls 提交。需要玩家决定时在此处停下，不提前写决定后的正文。
+- RPG 的 ask_user 通过 toolCalls 提交。需要玩家决定时在此处停下，不提前写决定后的正文。
 - 程序会在外层工具结果中返回各项真实结果。收到结果后继续下一轮；完成正文时 toolCalls 填 []，此轮直接结束，不再请求确认。
 - 已收到的正文不会重复输出；工具返回、参数和调用记录不混入 prose。`;
 

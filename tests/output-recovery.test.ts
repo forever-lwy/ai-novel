@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
+import { withArchitecture } from './fixtures/chapter-architecture.js';
 import { StoryEngine, type TextModels } from '../server/engine.js';
 import { ModelOutputError, parseStructuredText } from '../server/providers.js';
 import type { ExtractionResult, Job, ModelRequest, PlanningResult, Settings } from '../shared/types.js';
@@ -22,7 +23,7 @@ function provider(response: (request: ModelRequest, writing: boolean) => Promise
 function make(model: TextModels, text?: string) {
   const store = new Store(mkdtempSync(join(tmpdir(), 'ai-novel-output-'))); const project = store.createProject({ title: '灯塔记录' });
   if (text) store.saveChapter(project.mainBranchId, { baseRevisionId: store.getBranch(project.mainBranchId).revisionId, title: '检查记录', text });
-  const engine = new StoryEngine(store, settings, model); cleanup.push({ store, engine }); engine.start(); return { store, project, engine };
+  const engine = new StoryEngine(store, settings, withArchitecture(model)); cleanup.push({ store, engine }); engine.start(); return { store, project, engine };
 }
 async function until<T>(get: () => T, done: (value: T) => boolean): Promise<T> { const deadline = Date.now() + 4000; for (;;) { const value = get(); if (done(value)) return value; if (Date.now() > deadline) throw new Error('模拟任务未及时达到预期状态'); await new Promise(resolve => setTimeout(resolve, 5)); } }
 const waitJob = (engine: StoryEngine, id: string) => until(() => engine.listJobs().find(job => job.id === id)!, job => ['failed', 'completed', 'cancelled', 'stale'].includes(job.status));

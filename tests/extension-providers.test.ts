@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { strToU8 } from 'fflate';
 import { buildApp } from '../server/app.js';
 import { importSkill } from '../server/skill-import.js';
-import { buildRequestSnapshot, generateText } from '../server/providers.js';
+import { buildRequestSnapshot, generateText, generateStructured } from '../server/providers.js';
 import { StoryEngine } from '../server/engine.js';
 import { compileTaskPrompt, defaultPromptTemplates } from '../shared/prompt-templates.js';
 import type { ModelActivityEvent, ModelToolContinuation, ProviderConfig, ProviderProtocol } from '../shared/types.js';
@@ -31,7 +31,9 @@ async function setup(protocol: ProviderProtocol, mode: 'native' | 'wrapped' | 'c
   const server = createServer(async (request, reply) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     bodies.push(JSON.parse(Buffer.concat(chunks).toString()));
-    const next = calls[bodies.length - 1]; const prose = next ? '' : '城门的灯亮了。';
+    const next = calls[bodies.length - 1];
+    const architecture = JSON.stringify(bodies.at(-1)).includes('架构验收');
+    const prose = next ? '' : architecture ? JSON.stringify({ outline: '先看见灯，再听见脚步声。', chapterKeys: [] }) : '城门的灯亮了。';
     const call = mode === 'wrapped' ? { name: 'emit_writing_response', args: { prose, toolCalls: next ? [{ name: next.name, argumentsJson: JSON.stringify(next.args) }] : [] } } : !next && mode === 'carrier' ? { name: 'deliver_story', args: { text: prose } } : next;
     reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(response(protocol, call, prose)));
   }); servers.push(server); await listenLocalServer(server);
@@ -44,7 +46,7 @@ describe('progressive extensions across writing transports', () => {
     it.each(['native', 'wrapped', 'carrier'] as const)(`${protocol} / %s discloses each layer only after its request and records actual tool results`, async mode => {
       const { ctx, bodies, provider } = await setup(protocol, mode);
       const session = ctx.extensions.session(); const activities: ModelActivityEvent[] = [], checkpoints: ModelToolContinuation[] = [];
-      const request = compileTaskPrompt(defaultPromptTemplates(), 'writing', { mode: 'original', context: '一座城', maxWords: '1000' }, { extensionsCatalog: session.catalog });
+      const request = compileTaskPrompt(defaultPromptTemplates(), 'architecture', { mode: 'original', context: '一座城', maxWords: '1000' }, { extensionsCatalog: session.catalog });
       const result = await generateText(provider, { ...request, responseCarrier: mode === 'carrier' ? { name: 'deliver_story', field: 'text' } : undefined, writingOutputMode: mode === 'native' ? 'text' : 'tool', tools: session.tools, maxToolRounds: 10, extensionLoads: session.loaded, onActivity: event => activities.push(event), onContinuation: continuation => { checkpoints.push(continuation); } });
       expect(result.text).toBe('城门的灯亮了。'); expect(bodies).toHaveLength(5);
       const wire = bodies.map(body => JSON.stringify(body));
@@ -62,7 +64,10 @@ describe('progressive extensions across writing transports', () => {
   it('connects the real writing engine to extensions, saves clean prose and separate tool activity, then extracts', async () => {
     const { ctx, provider } = await setup('openai-chat', 'native');
     const settings = { ...ctx.settings.get(), providers: [provider], writingProviderId: provider.id, writingModel: provider.model, extractionProviderId: provider.id, extractionModel: provider.model, planningProviderId: provider.id, planningModel: provider.model };
-    const structured = vi.fn(async (_provider, _request, validate) => ({ value: validate({ summary: '灯亮了', entities: [], relations: [], foreshadows: [] }), inputTokens: 1, outputTokens: 1 }));
+    const templates = defaultPromptTemplates(); templates.presets.architecture[0].useGeneral = false;
+    templates.presets.architecture[0].blocks[0].content += '\n架构验收'; settings.promptTemplates = templates;
+    const structured = vi.fn(async (provider, request, validate) => request.finalTurnOnly ? generateStructured(provider, request, validate)
+      : { value: validate({ summary: '灯亮了', entities: [], relations: [], foreshadows: [] }), inputTokens: 1, outputTokens: 1 });
     const textModel = vi.fn(generateText);
     const engine = new StoryEngine(ctx.store, () => settings, { generateText: textModel, generateStructured: structured }, undefined, ctx.extensions); engines.push(engine); engine.start();
     const project = ctx.store.createProject({ title: '扩展集成' }); const branch = ctx.store.getBranch(project.mainBranchId);

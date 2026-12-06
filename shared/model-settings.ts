@@ -1,6 +1,6 @@
 import type { ModelParameters, ModelRole, ProviderConfig, ProviderConnection, Settings } from './types.js';
 
-export const modelRoles = ['writing', 'planning', 'extraction', 'recall'] as const satisfies readonly ModelRole[];
+export const modelRoles = ['writing', 'planning', 'extraction', 'architecture', 'imagePlacement'] as const satisfies readonly ModelRole[];
 
 export const modelParameterKeys = [
   'maxOutputTokens', 'contextTokens', 'temperature', 'topP', 'topK', 'presencePenalty', 'frequencyPenalty', 'seed', 'stopSequences',
@@ -52,9 +52,10 @@ export function connectionOnly(provider: ProviderConnection): ProviderConnection
 
 /** Preserve historical models while separating each task's parameters during migration. */
 export function normalizeModelSettings(settings: Settings): Settings {
-  const { taskTokenLimit: _taskTokenLimit, ...current } = settings as Settings & { taskTokenLimit?: unknown };
-  const profiles = settings.modelParameters ?? [];
-  let result: Settings = { ...current, providers: settings.providers.map(connectionOnly), modelParameters: profiles.flatMap(profile => {
+  const { taskTokenLimit: _taskTokenLimit, recallProviderId, recallModel, ...fields } = settings as Settings & { taskTokenLimit?: unknown; recallProviderId?: string; recallModel?: string };
+  const profiles = (fields.modelParameters ?? []).map(profile => String(profile.role) === 'recall' ? { ...profile, role: 'architecture' as const } : profile);
+  settings = { ...fields, architectureProviderId: fields.architectureProviderId ?? recallProviderId ?? '', architectureModel: fields.architectureModel ?? recallModel, imagePlacementProviderId: fields.imagePlacementProviderId ?? '' };
+  let result: Settings = { ...settings, providers: settings.providers.map(connectionOnly), modelParameters: profiles.flatMap(profile => {
     if (profile.role !== undefined) return [{ ...structuredClone(profile), model: profile.model.trim() }];
     // An explicit task profile wins even when it occurs after the legacy shared profile.
     return modelRoles.filter(role => !profiles.some(value => value.role === role && value.providerId === profile.providerId && value.model.trim() === profile.model.trim()))

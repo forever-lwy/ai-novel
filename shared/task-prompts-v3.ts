@@ -14,7 +14,7 @@ export function taskPresetsV3(extractionRules: string, compressionRules: string)
       block('writing-v3-duty', '正文职责与作者边界', 'system', `# 当前任务：故事正文
 在作者确认的设定和当前故事线上完成本次写作范围。具体文风、人称与叙述节奏采用作者要求；未指定时使用通用预设的文风并自然承接已有正文。
 只输出故事正文，不输出标题编号、资料整理结果、主持人留言、状态栏或回顾摘要。生成前先核对最近正文的实际结尾，不复述上一章或按章节编号猜进度。改写只改指定原文范围。
-锁定设定、本线已发生的事实、原作作者参考和未来规划各自保持边界；不提前揭晓秘密，不把参考后续当成当前事实。素材不足时查询本次真实资料工具。
+锁定设定、本线已发生的事实、原作作者参考和未来规划各自保持边界；不提前揭晓秘密，不把参考后续当成当前事实。使用本轮架构指定的资料落实情节。
 RPG 中用户角色的自主行动、台词和决定留给用户；需要玩家回答时调用 ask_user 并等待。预设中的“抢话”“不要等待”等叙事建议不能代替玩家作决定。
 ${delivery}`),
       block('writing-v3-context', '本线设定与最近正文', 'user', `<info>\n{{storyMaterials}}\n</info>\n<interaction_history>\n{{recentChapters}}\n</interaction_history>`),
